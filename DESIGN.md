@@ -110,6 +110,17 @@ It's defined in `Sources/LeanSheets/Theme.swift`.
 - **Motion:** three durations, all easing out.
 - **Surfaces:** solid for content, glass for floating controls.
 
+## The icon
+
+The icon (drawn by `scripts/make-icon.swift`) carries Full and Alive first, because they're what a person should
+feel before they open the app.
+
+- **Full:** a sheet with something in every cell, warm as bread under a crust-coloured title row. Living water
+  fills it from below, and the figures stay visible through the water, so nothing is lost.
+- **Alive:** the water's surface is a wave rolling across the sheet, with a fainter wave a beat behind it. The one
+  live cell, in the accent blue, is lifted on the crest.
+- **Light:** one focus (the live cell), and only two colours besides the sheet: crust and water.
+
 ## Checking a change against the principles
 
 Before merging a change to how the app looks or behaves, ask:
