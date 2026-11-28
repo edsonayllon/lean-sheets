@@ -103,6 +103,10 @@ public final class Workbook: FormulaHost {
     public var sheets: [Sheet] {
         didSet { invalidate() }
     }
+    /// Tells this workbook apart from others open at the same time (for cut and paste between windows).
+    public let identifier = UUID().uuidString
+    /// Goes up with every change, so a cut can tell whether anything happened before it's pasted.
+    public private(set) var editCount = 0
     public var format: Format
     var package: XLSXPackage?
     public internal(set) var date1904 = false
@@ -413,6 +417,7 @@ public final class Workbook: FormulaHost {
     private var usedSizes: [Int: (rows: Int, cols: Int)] = [:]
 
     private func invalidate() {
+        editCount &+= 1
         memo.removeAll(keepingCapacity: true)
         arrayResults.removeAll()
         usedSizes.removeAll()
@@ -715,13 +720,105 @@ public final class Workbook: FormulaHost {
     /// (absolute ones too), and references to anything outside stay put, as in Excel.
     public static func movedInput(_ input: String, block: CellRange, rows dr: Int, cols dc: Int) -> String {
         guard input.hasPrefix("="), input.count > 1 else { return input }
-        return "=" + Formula.rewriteRefs(String(input.dropFirst())) { ref, _ in
-            guard ref.sheet == nil, let row = ref.row, block.contains(CellAddress(row: row, col: ref.col)) else { return ref }
-            var r = ref
-            r.row = row + dr
-            r.col += dc
-            return r.col < 0 || row + dr < 0 ? nil : r
+        let move = Move(source: "", block: block, rows: dr, cols: dc, destination: "", overwritten: nil)
+        return "=" + move.rewrite(String(input.dropFirst()), writtenOn: "", livesOn: "")
+    }
+
+    /// Cells moved by cut and paste, and how references follow them, as in Excel.
+    struct Move {
+        var source: String  // sheet names
+        var block: CellRange
+        var rows: Int
+        var cols: Int
+        var destination: String
+        /// Cells the paste covers. References to them from elsewhere become #REF! (their content is gone).
+        var overwritten: CellRange?
+
+        static func same(_ a: String, _ b: String) -> Bool { a.caseInsensitiveCompare(b) == .orderedSame }
+
+        /// Rewrites a formula written on sheet `writtenOn` that will live on `livesOn`: references into the
+        /// block move with it (a range only when it lies wholly inside), references to overwritten cells become
+        /// #REF!, and the rest keep pointing at the same cells, naming their sheet if the formula changes sheet.
+        func rewrite(_ body: String, writtenOn: String, livesOn: String) -> String {
+            func sheetOf(_ r: FormulaRef) -> String { r.sheet ?? writtenOn }
+            func inBlock(_ r: FormulaRef) -> Bool {
+                guard let row = r.row, Move.same(sheetOf(r), source) else { return false }
+                return block.contains(CellAddress(row: row, col: r.col))
+            }
+            func isOverwritten(_ r: FormulaRef) -> Bool {
+                guard let o = overwritten, let row = r.row, Move.same(sheetOf(r), destination) else { return false }
+                return o.contains(CellAddress(row: row, col: r.col)) && !inBlock(r)
+            }
+            func moved(_ r: FormulaRef) -> FormulaRef? {
+                var m = r
+                m.row = r.row.map { $0 + rows }
+                m.col += cols
+                if m.col < 0 || (m.row ?? 0) < 0 { return nil }
+                m.sheet = Move.same(destination, livesOn) ? (r.sheet == nil ? nil : destination) : destination
+                return m
+            }
+            func kept(_ r: FormulaRef) -> FormulaRef {
+                var k = r
+                if r.sheet == nil && !Move.same(writtenOn, livesOn) { k.sheet = writtenOn }
+                return k
+            }
+            return Formula.rewriteRefs(body, single: { r in
+                if inBlock(r) { return moved(r) }
+                if isOverwritten(r) { return nil }
+                return kept(r)
+            }, range: { a, b in
+                if inBlock(a) && inBlock(b) {
+                    guard let ma = moved(a), let mb = moved(b) else { return nil }
+                    return (ma, mb)
+                }
+                if isOverwritten(a) && isOverwritten(b) { return nil }
+                let ka = kept(a)
+                var kb = b
+                kb.sheet = ka.sheet
+                return (ka, kb)
+            })
         }
+    }
+
+    /// Pastes cells that were cut from `block` on sheet `from` (and already cleared there) at `to` on sheet
+    /// `onto`, the way Excel moves cells: formulas anywhere in the workbook that pointed at the cut cells now
+    /// point at their new place, formulas in the moved cells keep pointing where they did, and references to
+    /// cells the paste covers become #REF!.
+    public func moveCells(_ cells: [[String]], from block: CellRange, sheet from: Int, to: CellAddress, sheet onto: Int) {
+        let size = (rows: block.rows.count, cols: block.cols.count)
+        let covered = CellRange(to, CellAddress(row: to.row + size.rows - 1, col: to.col + size.cols - 1))
+        let move = Move(source: sheets[from].name, block: block, rows: to.row - block.start.row,
+                        cols: to.col - block.start.col, destination: sheets[onto].name, overwritten: covered)
+        var all = sheets
+        for i in all.indices {
+            let name = all[i].name
+            for r in all[i].rows.indices {
+                for c in all[i].rows[r].indices where all[i].rows[r][c].hasPrefix("=") {
+                    let a = CellAddress(row: r, col: c)
+                    if i == onto && covered.contains(a) { continue }  // replaced by the paste
+                    let input = all[i].rows[r][c]
+                    let new = "=" + move.rewrite(String(input.dropFirst()), writtenOn: name, livesOn: name)
+                    if new != input { all[i].set(new, at: a) }
+                }
+            }
+            // An array formula's file result stays with it when its references move.
+            if var x = all[i].xlsx {
+                for (a, cell) in x.cells where cell.array && cell.originalInput.hasPrefix("=") {
+                    x.cells[a]?.originalInput = "=" + move.rewrite(String(cell.originalInput.dropFirst()), writtenOn: name, livesOn: name)
+                }
+                all[i].xlsx = x
+            }
+        }
+        for r in 0..<size.rows {
+            for c in 0..<size.cols {
+                let input = r < cells.count && c < cells[r].count ? cells[r][c] : ""
+                let new = input.hasPrefix("=") && input.count > 1
+                    ? "=" + move.rewrite(String(input.dropFirst()), writtenOn: move.source, livesOn: move.destination)
+                    : input
+                all[onto].set(new, at: CellAddress(row: to.row + r, col: to.col + c))
+            }
+        }
+        sheets = all
     }
 
     /// The input to put in `to` when copying `from`'s content there: formulas move their relative references.

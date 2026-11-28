@@ -322,6 +322,19 @@ public enum Formula {
     /// Rewrites every reference in a formula body (no leading "="). `transform` returns the new reference, or nil
     /// when it no longer exists (that reference becomes #REF!).
     public static func rewriteRefs(_ body: String, _ transform: (FormulaRef, RefRole) -> FormulaRef?) -> String {
+        rewriteRefs(body, single: { transform($0, .single) }, range: { first, second in
+            guard let a = transform(first, .start), let b = transform(second, .end) else { return nil }
+            // A range whose every row (or column) was deleted comes back with its end before its start.
+            if first.col <= second.col && a.col > b.col { return nil }
+            if let r1 = first.row, let r2 = second.row, let n1 = a.row, let n2 = b.row, r1 <= r2 && n1 > n2 { return nil }
+            return (a, b)
+        })
+    }
+
+    /// Rewrites references, seeing both ends of a range at once. A returned reference's `sheet` is written out,
+    /// so a transform can point a reference at another sheet. nil makes it #REF!.
+    static func rewriteRefs(_ body: String, single: (FormulaRef) -> FormulaRef?,
+                            range: (FormulaRef, FormulaRef) -> (FormulaRef, FormulaRef)?) -> String {
         let chars = Array(body)
         let tokens = tokenize(body)
         var out = ""
@@ -370,19 +383,13 @@ public enum Formula {
 
             out += String(chars[cursor..<t.range.lowerBound])
             if let second {
-                // A range whose every row (or column) was deleted comes back with its end before its start.
-                func inverted(_ a: FormulaRef, _ b: FormulaRef) -> Bool {
-                    if first.col <= second.col && a.col > b.col { return true }
-                    if let r1 = first.row, let r2 = second.row, let n1 = a.row, let n2 = b.row, r1 <= r2 && n1 > n2 { return true }
-                    return false
-                }
-                if let a = transform(first, .start), let b = transform(second, .end), !inverted(a, b) {
-                    out += (sheet.map(sheetText) ?? "") + a.text + ":" + b.text
+                if let (a, b) = range(first, second) {
+                    out += (a.sheet.map(sheetText) ?? "") + a.text + ":" + b.text
                 } else {
                     out += "#REF!"
                 }
-            } else if let a = transform(first, .single) {
-                out += (sheet.map(sheetText) ?? "") + a.text
+            } else if let a = single(first) {
+                out += (a.sheet.map(sheetText) ?? "") + a.text
             } else {
                 out += "#REF!"
             }
