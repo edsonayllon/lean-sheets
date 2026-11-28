@@ -15,6 +15,8 @@ struct XLSXPackage: Equatable {
     /// Each <font> in styles.xml, and the fontId of each cell style.
     var fonts: [CellFont] = []
     var styleFonts: [Int] = []
+    /// The "_xlfn." style prefixes the file's formulas carry, by function name, put back when one is rewritten.
+    var functionPrefixes: [String: String] = [:]
 
     func font(style: Int?) -> CellFont? {
         let id = style.flatMap { $0 >= 0 && $0 < styleFonts.count ? styleFonts[$0] : nil } ?? 0
@@ -95,7 +97,7 @@ enum XLSXReader {
         var sheets: [Sheet] = []
         for ref in sheetRefs {
             guard let xml = get(ref.path) else { continue }
-            sheets.append(readSheet(xml, name: ref.name, path: ref.path, strings: strings, package: package, date1904: date1904))
+            sheets.append(readSheet(xml, name: ref.name, path: ref.path, strings: strings, package: &package, date1904: date1904))
         }
         if sheets.isEmpty { throw XLSXError.missing("a worksheet") }
 
@@ -207,7 +209,7 @@ enum XLSXReader {
         return "'" + t
     }
 
-    static func readSheet(_ xml: [UInt8], name: String, path: String, strings: [String], package: XLSXPackage,
+    static func readSheet(_ xml: [UInt8], name: String, path: String, strings: [String], package: inout XLSXPackage,
                           date1904: Bool) -> Sheet {
         var sheet = Sheet(name: name)
         var state = XLSXSheetState(path: path, ns: "", prefix: "", suffix: "")
@@ -336,7 +338,7 @@ enum XLSXReader {
                             }
                         }
                     }
-                    input = body.isEmpty ? "" : "=" + Formula.fromFile(body)
+                    input = body.isEmpty ? "" : "=" + Formula.fromFile(body, prefixes: &package.functionPrefixes)
                     if body.isEmpty { shared = false }
                 } else {
                     switch value {
@@ -349,7 +351,7 @@ enum XLSXReader {
                 }
 
                 let inner = innerEnd > innerStart ? String(decoding: xml[innerStart..<innerEnd], as: UTF8.self) : ""
-                state.cells[address] = XLSXCell(
+                let cell = XLSXCell(
                     attrs: tag.attributes.filter { $0.name != "r" },
                     inner: inner,
                     style: style,
@@ -358,6 +360,8 @@ enum XLSXReader {
                     shared: shared,
                     arrayExtent: arrayExtent
                 )
+                state.cells[address] = cell
+                if arrayExtent != nil { state.fileArrays[address] = cell }
                 if !input.isEmpty {
                     inputs.append((address, input))
                     maxRow = max(maxRow, address.row)
@@ -483,7 +487,8 @@ enum XLSXWriter {
                 let a = CellAddress(row: r, col: c)
                 let input = sheet.input(a)
                 if input.hasPrefix("=") { hasFormula = true }
-                guard let xml = cellXML(book: book, index: index, a, input: input, meta: state.cells[a], ns: ns, styles: &styles) else {
+                guard let xml = cellXML(book: book, index: index, a, input: input, meta: state.cells[a],
+                                        fileArray: state.fileArrays[a], ns: ns, styles: &styles) else {
                     continue
                 }
                 cellsXML += xml
@@ -505,16 +510,21 @@ enum XLSXWriter {
         return (prefix + data + state.suffix, hasFormula)
     }
 
-    static func cellXML(book: Workbook, index: Int, _ a: CellAddress, input: String, meta: XLSXCell?, ns: String,
-                        styles: inout StyleAdder) -> String? {
+    static func cellXML(book: Workbook, index: Int, _ a: CellAddress, input: String, meta: XLSXCell?,
+                        fileArray: XLSXCell? = nil, ns: String, styles: inout StyleAdder) -> String? {
         let ref = a.description
         // An unchanged formula whose result moved (a cell it reads was edited) is rewritten with the new result.
-        let staleResult = input.hasPrefix("=") && meta.map { book.value(sheet: index, a) != $0.originalValue && !(book.value(sheet: index, a) == .error("#NAME?")) } == true
+        // One that differs from the file's only in its last digits hasn't moved: Excel adds up in its own order.
+        let staleResult = input.hasPrefix("=") && meta.map { m in
+            let now = book.value(sheet: index, a)
+            return !Workbook.sameResult(now, m.originalValue) && now != .error("#NAME?")
+        } == true
         let fontEdit = book.sheets[index].fontEdits[a]
         let fileFont = book.package?.font(style: meta?.style)
         let fontChanged = fontEdit.map { f in !(fileFont.map { f.looksLike($0) } ?? false) } ?? false
         // A cell inside a multi-cell array formula holds only a value: write the array's new value there.
-        if let m = meta, m.arrayMember != nil, input == m.originalInput, book.value(sheet: index, a) != m.originalValue {
+        if let m = meta, m.arrayMember != nil, input == m.originalInput,
+           !Workbook.sameResult(book.value(sheet: index, a), m.originalValue) {
             let st = (fontChanged ? fontEdit.map { styles.style(base: m.style, font: $0) } : nil) ?? m.style
             let open = { (t: String?) in "<\(ns)c r=\"\(ref)\"" + (st.map { " s=\"\($0)\"" } ?? "") + (t.map { " t=\"\($0)\"" } ?? "") + ">" }
             switch book.value(sheet: index, a) {
@@ -525,16 +535,27 @@ enum XLSXWriter {
             case .empty: return st.map { "<\(ns)c r=\"\(ref)\" s=\"\($0)\"/>" }
             }
         }
-        // Array formulas are always written fresh, so their ref follows the cell when rows or columns move.
-        if let m = meta, input == m.originalInput, !m.shared, !m.array, !staleResult, !fontChanged {
+        // An array formula's XML names its own range, so it's only kept while the formula is where the file had
+        // it, reads what it did there and still has its range to itself. Once rows, columns or cells have moved
+        // it's written fresh.
+        let reach = meta?.array == true ? book.arrayReach(sheet: index, a) : nil
+        let arrayMoved = meta.map { m in
+            m.array && !(fileArray?.inner == m.inner && fileArray?.originalInput == input && reach == m.arrayExtent)
+        } ?? false
+        if let m = meta, input == m.originalInput, !m.shared, !arrayMoved, !staleResult, !fontChanged {
             let attrs = m.attrs.map { " \($0.name)=\"\(XMLScanner.escape($0.value, attribute: true))\"" }.joined()
             return m.inner.isEmpty ? "<\(ns)c r=\"\(ref)\"\(attrs)/>" : "<\(ns)c r=\"\(ref)\"\(attrs)>\(m.inner)</\(ns)c>"
         }
 
         var style = meta?.style
         if fontChanged, let f = fontEdit { style = styles.style(base: style, font: f) }
+        // Excel marks a formula that spills (FILTER, SORT, or any range result) with cm. Without the mark it
+        // opens as an old Ctrl-Shift-Enter array fixed to its range, so the file's formula keeps its mark. One
+        // whose range has been broken up loses it: spilling again, it would run into the cells left behind.
+        let spill = meta.flatMap { m in m.array && input == m.originalInput && reach == m.arrayExtent ? m.attrs.first { $0.name == "cm" } : nil }
+            .map { " cm=\"\(XMLScanner.escape($0.value, attribute: true))\"" } ?? ""
         func open(_ type: String? = nil) -> String {
-            "<\(ns)c r=\"\(ref)\"" + (style.map { " s=\"\($0)\"" } ?? "") + (type.map { " t=\"\($0)\"" } ?? "") + ">"
+            "<\(ns)c r=\"\(ref)\"" + (style.map { " s=\"\($0)\"" } ?? "") + (type.map { " t=\"\($0)\"" } ?? "") + spill + ">"
         }
         let close = "</\(ns)c>"
         func number(_ n: Double) -> String { XLSXReader.plain(n) }
@@ -562,11 +583,11 @@ enum XLSXWriter {
             return open("inlineStr") + "<\(ns)is><\(ns)t\(space)>\(XMLScanner.escape(t))</\(ns)t></\(ns)is>" + close
         case .formula(let body):
             var fOpen = "<\(ns)f>"
-            if let e = meta?.arrayExtent {
+            if let e = reach {
                 let range = CellRange(a, CellAddress(row: a.row + e.row, col: a.col + e.col))
                 fOpen = "<\(ns)f t=\"array\" ref=\"\(e == CellAddress(row: 0, col: 0) ? ref : range.description)\">"
             }
-            let f = fOpen + "\(XMLScanner.escape(Formula.toFile(body)))</\(ns)f>"
+            let f = fOpen + "\(XMLScanner.escape(Formula.toFile(body, prefixes: book.package?.functionPrefixes ?? [:])))</\(ns)f>"
             switch book.value(sheet: index, a) {
             case .number(let n): return open() + f + "<\(ns)v>\(number(n))</\(ns)v>" + close
             case .text(let t): return open("str") + f + "<\(ns)v>\(XMLScanner.escape(t))</\(ns)v>" + close

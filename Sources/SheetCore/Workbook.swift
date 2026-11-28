@@ -8,8 +8,8 @@ struct XLSXCell: Equatable {
     var originalInput: String
     var originalValue: CellValue  // for formulas, the cached result
     var shared: Bool  // part of a shared formula; always written out in full
-    /// For an array (Ctrl-Shift-Enter) formula, how far its range reaches past this cell (0,0 for one cell).
-    /// Lean Sheets can't evaluate array formulas, so it shows the file's result and writes them back as arrays.
+    /// For an array (Ctrl-Shift-Enter or spilling) formula, how far its range reaches past this cell (0,0 for
+    /// one cell). It's written back as an array formula.
     var arrayExtent: CellAddress?
     var array: Bool { arrayExtent != nil }
     /// Whether Lean Sheets works the array formula out itself: true when, at open, its result matched the
@@ -26,6 +26,9 @@ struct XLSXSheetState: Equatable {
     var prefix: String  // XML before <sheetData>
     var suffix: String  // XML after </sheetData>
     var cells: [CellAddress: XLSXCell] = [:]
+    /// Each array formula as the file had it, by where the file had it. One that's still there, unchanged, is
+    /// written back exactly as it was; `cells` can't tell, because its entries move with their rows.
+    var fileArrays: [CellAddress: XLSXCell] = [:]
     var rowAttrs: [Int: [XMLAttribute]] = [:]
     var colAttrs: [Int: [XMLAttribute]] = [:]
 }
@@ -128,6 +131,19 @@ public final class Workbook: FormulaHost {
     private var depth = 0
     private var tooDeep: Key?
     private var driving = false
+    // It stops on the stack it has used as well, because a level isn't one size: about 2 KB in a release build
+    // and 35 KB in a debug one, more for a formula inside several functions. The main thread has 8 MB. A
+    // background thread, where a workbook is opened and its array formulas are checked, has 512 KB in all.
+    static let maxStack = (main: 4 << 20, background: 192 << 10)
+    private var stackStart: UInt = 0
+    private var stackLimit: UInt = 0
+
+    /// Roughly where the stack is now (the address of a local).
+    @inline(never)
+    private func stackHere() -> UInt {
+        var here = 0
+        return withUnsafeMutablePointer(to: &here) { UInt(bitPattern: $0) }
+    }
 
     public init(sheets: [Sheet], format: Format) {
         self.sheets = sheets.isEmpty ? [Sheet(name: "Sheet1")] : sheets
@@ -156,30 +172,62 @@ public final class Workbook: FormulaHost {
         return book
     }
 
+    /// How much work (cells read and elements worked out) checking the array formulas may take at open: about a
+    /// second's worth. A column of thousands of them, each reading thousands of rows, would take most of a minute.
+    static let arrayCheckWork = 3_000_000
+    /// What's left of that while the check runs; nil the rest of the time, when nothing is counted.
+    private var workLeft: Int?
+
+    func allowWork(_ units: Int) -> Bool {
+        guard let left = workLeft else { return true }
+        workLeft = Swift.max(0, left - units)
+        return left >= units
+    }
+
     /// Works out every array formula and compares it with the result saved in the file. Those that match are
     /// worked out live from then on; the rest keep showing the file's result, so an unedited file never gets a
-    /// value Lean Sheets computed differently from Excel.
-    func checkArrayFormulas() {
+    /// value Lean Sheets computed differently from Excel. If that takes more than `work`, none are worked out
+    /// live: they all keep the file's results, and the workbook opens without the wait.
+    func checkArrayFormulas(work: Int = Workbook.arrayCheckWork) {
+        workLeft = work
+        // Whatever was worked out here goes (some of it on cells that were never read once the work ran out).
+        defer { workLeft = nil; invalidate() }
+        var live: [(sheet: Int, cell: CellAddress)] = []
         for s in sheets.indices {
             guard let cells = sheets[s].xlsx?.cells else { continue }
             for (a, cell) in cells where cell.array && cell.originalInput.hasPrefix("=") {
                 let expr = Formula.parse(String(cell.originalInput.dropFirst()))
                 let grid = Evaluator(host: self, sheet: s, arrayMode: true).evaluateArray(expr)
-                func at(_ r: Int, _ c: Int) -> CellValue {
-                    r < grid.count && c < grid[r].count ? grid[r][c] : .error("#N/A")
-                }
-                var live = Workbook.sameResult(at(0, 0), cell.originalValue)
+                if workLeft == 0 { return }
+                var same = Workbook.sameResult(Workbook.element(grid, 0, 0), cell.originalValue)
                 let e = cell.arrayExtent ?? CellAddress(row: 0, col: 0)
-                for r in 0...e.row where live {
-                    for c in 0...e.col where live && (r > 0 || c > 0) {
-                        let m = cells[CellAddress(row: a.row + r, col: a.col + c)]
-                        live = Workbook.sameResult(at(r, c), m?.originalValue ?? .empty)
+                for r in 0...e.row where same {
+                    for c in 0...e.col where same && (r > 0 || c > 0) {
+                        // A blank cell of the range has nothing in it to show a later result, so an array
+                        // with one keeps the file's results.
+                        guard let m = cells[CellAddress(row: a.row + r, col: a.col + c)], !m.originalInput.isEmpty else {
+                            same = false
+                            break
+                        }
+                        same = Workbook.sameResult(Workbook.element(grid, r, c), m.originalValue)
                     }
                 }
-                sheets[s].xlsx?.cells[a]?.arrayLive = live
+                if same { live.append((s, a)) }
             }
         }
-        invalidate()
+        guard !live.isEmpty else { return }
+        var all = sheets
+        for (s, a) in live { all[s].xlsx?.cells[a]?.arrayLive = true }
+        sheets = all
+    }
+
+    /// The value an array result puts in one cell of its range, as Excel fills it: a single value fills every
+    /// cell, a single row repeats down and a single column across, and cells past the result are #N/A.
+    static func element(_ grid: [[CellValue]], _ r: Int, _ c: Int) -> CellValue {
+        let rr = grid.count == 1 ? 0 : r
+        guard rr < grid.count else { return .error("#N/A") }
+        let cc = grid[rr].count == 1 ? 0 : c
+        return cc < grid[rr].count ? grid[rr][cc] : .error("#N/A")
     }
 
     /// Whether a computed value matches the file's, allowing for rounding in the last digits.
@@ -276,7 +324,23 @@ public final class Workbook: FormulaHost {
               off.row <= e.row, off.col <= e.col, sheets[s].input(anchor).hasPrefix("=") else { return nil }
         _ = value(sheet: s, anchor)
         guard let grid = arrayResults[Key(sheet: s, cell: anchor)] else { return .error("#CIRC!") }
-        return off.row < grid.count && off.col < grid[off.row].count ? grid[off.row][off.col] : .error("#N/A")
+        return Workbook.element(grid, off.row, off.col)
+    }
+
+    /// How far the array formula at `a` reaches past its own cell when it's saved: its whole range while every
+    /// other cell of the range is still its own (or empty), and only its own cell once deleted rows, a sort or
+    /// a paste have put something else there. Saved with the whole range then, Excel would fill those cells
+    /// with the array's results, over what they hold.
+    func arrayReach(sheet s: Int, _ a: CellAddress) -> CellAddress? {
+        guard let cells = sheets[s].xlsx?.cells, let e = cells[a]?.arrayExtent else { return nil }
+        for r in 0...e.row {
+            for c in 0...e.col where r > 0 || c > 0 {
+                let at = CellAddress(row: a.row + r, col: a.col + c)
+                if cells[at]?.arrayMember == CellAddress(row: r, col: c) || sheets[s].input(at).isEmpty { continue }
+                return CellAddress(row: 0, col: 0)
+            }
+        }
+        return e
     }
 
     private func formulaValue(sheet s: Int, _ a: CellAddress, body: String) -> CellValue {
@@ -286,7 +350,8 @@ public final class Workbook: FormulaHost {
         // Once the limit is hit this pass is thrown away, so stop at once: re-walking every other branch
         // without the memo would grow exponentially (a formula that reads the previous row twice).
         if tooDeep != nil { return .error("#CIRC!") }
-        if depth >= Self.maxDepth {
+        let here = stackHere()
+        if depth >= Self.maxDepth || Swift.max(here, stackStart) - Swift.min(here, stackStart) > stackLimit {
             tooDeep = key
             return .error("#CIRC!")  // never memoized or shown: the driver retries once `key` has a value
         }
@@ -325,6 +390,8 @@ public final class Workbook: FormulaHost {
     /// Evaluates `key`, first evaluating (deepest first) the cells its chain reached at the depth limit.
     private func drive(_ key: Key) -> CellValue {
         driving = true
+        stackStart = stackHere()
+        stackLimit = UInt(Thread.isMainThread ? Self.maxStack.main : Self.maxStack.background)
         defer { driving = false; tooDeep = nil }
         var pending = [key]
         while let k = pending.last {
@@ -348,7 +415,10 @@ public final class Workbook: FormulaHost {
     /// Whether the cell holds a formula Lean Sheets could not evaluate itself (so it shows the file's last result).
     public func isFormula(sheet s: Int, _ a: CellAddress) -> Bool { sheets[s].input(a).hasPrefix("=") }
 
-    func cellValue(sheet: Int, row: Int, col: Int) -> CellValue { value(sheet: sheet, CellAddress(row: row, col: col)) }
+    func cellValue(sheet: Int, row: Int, col: Int) -> CellValue {
+        if workLeft != nil, !allowWork(1) { return .empty }  // the array check has run out; see checkArrayFormulas
+        return value(sheet: sheet, CellAddress(row: row, col: col))
+    }
 
     func sheetIndex(named name: String) -> Int? {
         sheets.firstIndex { $0.name.caseInsensitiveCompare(name) == .orderedSame }
@@ -790,6 +860,35 @@ public final class Workbook: FormulaHost {
         let move = Move(source: sheets[from].name, block: block, rows: to.row - block.start.row,
                         cols: to.col - block.start.col, destination: sheets[onto].name, overwritten: covered)
         var all = sheets
+        // Array formulas among the cut cells, and the value cells of their ranges. They're noted before any
+        // rewriting and stay array formulas where they land.
+        var arrays: [(at: CellAddress, cell: XLSXCell)] = []
+        if let old = all[from].xlsx?.cells {
+            func cut(_ a: CellAddress) -> String? {
+                let r = a.row - block.start.row, c = a.col - block.start.col
+                guard block.contains(a), r < cells.count, c < cells[r].count else { return nil }
+                return cells[r][c]
+            }
+            for a in block.rows.flatMap({ r in block.cols.map { CellAddress(row: r, col: $0) } }) {
+                guard var cell = old[a], let e = cell.arrayExtent, cut(a) == cell.originalInput else { continue }
+                var members: [(at: CellAddress, cell: XLSXCell)] = []
+                for r in 0...e.row {
+                    for c in 0...e.col where r > 0 || c > 0 {
+                        let m = CellAddress(row: a.row + r, col: a.col + c)
+                        if let member = old[m], member.arrayMember == CellAddress(row: r, col: c), cut(m) == member.originalInput {
+                            members.append((m, member))
+                        }
+                    }
+                }
+                // A range that was only partly cut can't move as one: the formula goes on alone.
+                if members.count == (e.row + 1) * (e.col + 1) - 1 {
+                    arrays += members
+                } else {
+                    cell.arrayExtent = CellAddress(row: 0, col: 0)
+                }
+                arrays.append((a, cell))
+            }
+        }
         for i in all.indices {
             let name = all[i].name
             for r in all[i].rows.indices {
@@ -817,6 +916,29 @@ public final class Workbook: FormulaHost {
                     : input
                 all[onto].set(new, at: CellAddress(row: to.row + r, col: to.col + c))
             }
+        }
+        func plain(_ sheet: Int, _ a: CellAddress) {
+            guard let cell = all[sheet].xlsx?.cells[a], cell.array || cell.arrayMember != nil else { return }
+            all[sheet].xlsx?.cells[a]?.arrayExtent = nil
+            all[sheet].xlsx?.cells[a]?.arrayLive = false
+            all[sheet].xlsx?.cells[a]?.arrayMember = nil
+        }
+        for (a, _) in arrays { plain(from, a) }
+        // What the paste covers is replaced, so an array formula that was there is gone too.
+        for r in covered.rows { for c in covered.cols { plain(onto, CellAddress(row: r, col: c)) } }
+        for (a, cell) in arrays {
+            let landed = CellAddress(row: a.row + move.rows, col: a.col + move.cols)
+            // The cell that was there keeps its style; the rest describes the formula that moved in.
+            var new = all[onto].xlsx?.cells[landed]
+                ?? XLSXCell(attrs: [], inner: "", style: nil, originalInput: "", originalValue: .empty, shared: false)
+            new.attrs = new.attrs.filter { $0.name != "cm" } + cell.attrs.filter { $0.name == "cm" }
+            new.originalInput = all[onto].input(landed)
+            new.originalValue = cell.originalValue
+            new.shared = false
+            new.arrayExtent = cell.arrayExtent
+            new.arrayLive = cell.arrayLive
+            new.arrayMember = cell.arrayMember
+            all[onto].xlsx?.cells[landed] = new
         }
         sheets = all
     }

@@ -7,6 +7,9 @@ protocol FormulaHost: AnyObject {
     /// Rows and columns that hold anything, so whole-column references stay cheap.
     func usedSize(sheet: Int) -> (rows: Int, cols: Int)
     var date1904: Bool { get }
+    /// Counts `units` of array-formula work (one per element). False means stop: the host has had enough and
+    /// will throw the result away.
+    func allowWork(_ units: Int) -> Bool
 }
 
 /// Marks a formula we can't evaluate (an unknown function or a defined name). The file's cached result is shown
@@ -64,7 +67,18 @@ struct Evaluator {
             let cc = row.count == 1 ? 0 : c
             return cc < row.count ? row[cc] : .error("#N/A")
         }
-        return (0..<rows).map { r in (0..<cols).map { c in f(grids.map { at($0, r, c) }) } }
+        var out: [[CellValue]] = []
+        out.reserveCapacity(rows)
+        for r in 0..<rows {
+            var line: [CellValue] = []
+            line.reserveCapacity(cols)
+            for c in 0..<cols {
+                guard host.allowWork(1) else { return [[.empty]] }
+                line.append(f(grids.map { at($0, r, c) }))
+            }
+            out.append(line)
+        }
+        return out
     }
 
     // MARK: Core

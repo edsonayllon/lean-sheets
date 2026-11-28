@@ -40,6 +40,8 @@ indirect enum Expr {
 /// Functions newer than Excel 2007 are stored with an "_xlfn." prefix in the file.
 let futureFunctions: Set<String> = ["CONCAT", "TEXTJOIN", "IFNA", "XLOOKUP", "IFS", "MAXIFS", "MINIFS", "SWITCH",
                                     "XOR", "DAYS", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P", "UNIQUE", "SORT", "FILTER"]
+/// Of those, the ones Excel stores as "_xlfn._xlws.".
+let worksheetFutureFunctions: Set<String> = ["SORT", "FILTER"]
 
 public enum Formula {
     // MARK: Tokens
@@ -429,20 +431,33 @@ public enum Formula {
         return out + String(chars[cursor..<chars.count])
     }
 
-    /// The formula as stored in an .xlsx file (newer functions get their "_xlfn." prefix).
-    public static func toFile(_ body: String) -> String {
+    /// The formula as stored in an .xlsx file: newer functions get their "_xlfn." prefix back. `prefixes` are
+    /// the ones the opened file used, by function name, so a function Lean Sheets doesn't know (XMATCH, LET)
+    /// goes back as it came. Without its prefix Excel shows #NAME? instead of working the formula out.
+    public static func toFile(_ body: String, prefixes: [String: String] = [:]) -> String {
         mapFunctionNames(body) { name in
-            let canonical = canonicalName(name)
-            return futureFunctions.contains(canonical) && !name.uppercased().hasPrefix("_XL") ? "_xlfn." + name : name
+            let upper = name.uppercased()
+            if upper.hasPrefix("_XL") { return name }
+            if let prefix = prefixes[upper] { return prefix + name }
+            guard futureFunctions.contains(upper) else { return name }
+            return (worksheetFutureFunctions.contains(upper) ? "_xlfn._xlws." : "_xlfn.") + name
         }
     }
 
     /// The formula as a person should see it (prefixes from the file removed).
     public static func fromFile(_ body: String) -> String {
+        var prefixes: [String: String] = [:]
+        return fromFile(body, prefixes: &prefixes)
+    }
+
+    /// The same, noting each prefix it removes in `prefixes` (by function name) for `toFile` to put back.
+    static func fromFile(_ body: String, prefixes: inout [String: String]) -> String {
         mapFunctionNames(body) { name in
             let upper = name.uppercased()
             for prefix in ["_XLFN._XLWS.", "_XLFN.", "_XLWS."] where upper.hasPrefix(prefix) {
-                return String(name.dropFirst(prefix.count))
+                let bare = String(name.dropFirst(prefix.count))
+                prefixes[bare.uppercased()] = String(name.prefix(prefix.count))
+                return bare
             }
             return name
         }
