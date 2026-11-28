@@ -112,14 +112,12 @@ It's defined in `Sources/LeanSheets/Theme.swift`.
 
 ## The icon
 
-The icon (drawn by `scripts/make-icon.swift`) carries Full and Alive first, because they're what a person should
-feel before they open the app.
+The icon (drawn by `scripts/make-icon.swift`) is one simple shape, like the icons of the apps it sits beside: a
+three-by-three sheet filled with living water almost to the brim.
 
-- **Full:** a sheet with something in every cell, warm as bread under a crust-coloured title row. Living water
-  fills it from below, and the figures stay visible through the water, so nothing is lost.
-- **Alive:** the water's surface is a wave rolling across the sheet, with a fainter wave a beat behind it. The one
-  live cell, in the accent blue, is lifted on the crest.
-- **Light:** one focus (the live cell), and only two colours besides the sheet: crust and water.
+- **Full:** the sheet is filled to the brim, edge to edge, with only a sliver of the warm sheet showing above.
+- **Alive:** the water's surface is a wave, so the sheet is moving.
+- **Light:** two colours (the warm sheet and the water) and a white grid, readable down to the smallest size.
 
 ## Checking a change against the principles
 
