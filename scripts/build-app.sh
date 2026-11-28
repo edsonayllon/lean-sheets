@@ -16,13 +16,19 @@ VERSION="${VERSION:-$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null | 
 VERSION="${VERSION:-0.0.0}"
 APP="build/$APP_NAME.app"
 
-swift build -c release --product LeanSheets
+# A hung build fails after BUILD_TIMEOUT seconds (900 by default, 0 turns it off) with exit code 142. macOS has
+# no timeout(1), so perl's alarm stands in for it.
+capped() {
+  if [ "${BUILD_TIMEOUT:-900}" = 0 ]; then "$@"; else perl -e 'alarm shift; exec @ARGV' "${BUILD_TIMEOUT:-900}" "$@"; fi
+}
+
+capped swift build -c release --product LeanSheets
 BIN="$(swift build -c release --show-bin-path)/LeanSheets"
 
 # The icon is drawn by a script and kept in the repo; redraw it only if it's missing.
 if [ ! -f Resources/AppIcon.icns ]; then
   TMP="$(mktemp -d)"
-  swift scripts/make-icon.swift "$TMP/icon.png"
+  capped swift scripts/make-icon.swift "$TMP/icon.png"
   mkdir "$TMP/AppIcon.iconset"
   for s in 16 32 128 256 512; do
     sips -z $s $s "$TMP/icon.png" --out "$TMP/AppIcon.iconset/icon_${s}x${s}.png" >/dev/null
