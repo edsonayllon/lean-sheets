@@ -16,14 +16,28 @@ VERSION="${VERSION:-$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null | 
 VERSION="${VERSION:-0.0.0}"
 APP="build/$APP_NAME.app"
 
-# A hung build fails after BUILD_TIMEOUT seconds (900 by default, 0 turns it off) with exit code 142. macOS has
-# no timeout(1), so perl's alarm stands in for it.
+# A hung build fails after BUILD_TIMEOUT seconds (600 by default, under the CI step's 12 minutes; 0 turns it
+# off) with exit code 124. macOS has no timeout(1), so perl runs the command in its own process group and stops
+# the whole group, compilers included, when time runs out. Ctrl-C still reaches it.
 capped() {
-  if [ "${BUILD_TIMEOUT:-900}" = 0 ]; then "$@"; else perl -e 'alarm shift; exec @ARGV' "${BUILD_TIMEOUT:-900}" "$@"; fi
+  local limit="${BUILD_TIMEOUT:-600}"
+  if [ "$limit" = 0 ]; then "$@"; return; fi
+  perl -e '
+    my $limit = shift;
+    my $pid = fork() // die "fork: $!";
+    if ($pid == 0) { setpgrp(0, 0); exec @ARGV or die "exec: $!"; }
+    my $stop = sub { my ($sig, $code) = @_; kill $sig, -$pid; sleep 2; kill "KILL", -$pid; exit $code; };
+    $SIG{INT} = sub { $stop->("INT", 130) };
+    $SIG{TERM} = sub { $stop->("TERM", 143) };
+    $SIG{ALRM} = sub { print STDERR "timed out after ${limit}s: @ARGV\n"; $stop->("TERM", 124) };
+    alarm $limit;
+    waitpid($pid, 0);
+    exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+  ' "$limit" "$@"
 }
 
 capped swift build -c release --product LeanSheets
-BIN="$(swift build -c release --show-bin-path)/LeanSheets"
+BIN="$(capped swift build -c release --show-bin-path)/LeanSheets"
 
 # The icon is drawn by a script and kept in the repo; redraw it only if it's missing.
 if [ ! -f Resources/AppIcon.icns ]; then
