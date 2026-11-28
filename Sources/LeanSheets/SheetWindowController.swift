@@ -26,9 +26,10 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
 
     init(document: SheetDocument) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.minSize = NSSize(width: 520, height: 320)
         window.toolbarStyle = .unified
+        window.titlebarAppearsTransparent = true
         window.contentView = content
         window.tabbingMode = .preferred
         sheetOwner = document
@@ -98,7 +99,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         grid.fitColumnsToContent()
         grid.reloadData()
         grid.select(CellAddress(row: 0, col: 0), animated: false)
-        grid.scroll(.zero)
+        content.scrollView.contentView.scroll(to: NSPoint(x: 0, y: -content.scrollView.contentInsets.top))
         content.bottomBar.setSheets(workbook.sheets.map(\.name), selected: index)
         content.refreshHeaders()
         updateMatches()
