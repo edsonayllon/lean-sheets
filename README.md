@@ -16,6 +16,8 @@ keep hundreds of megabytes of office software around for that.
 - **Rows and columns:** insert or delete rows and columns, with formulas updating to match. Sort by any column (a
   title row stays on top), fill down (⌘D) and right (⌘R), and drag a column edge to resize it (double-click the edge
   to fit). Zoom with ⌘+ and ⌘−.
+- **Fonts:** in a workbook, set a cell's font and size (⌘T), or make it bold (⌘B), italic (⌘I), underlined (⌘U) or
+  struck through (⇧⌘X). A CSV can't hold fonts, so you're offered a workbook to keep them.
 - **Finds** as you type (⌘F), with Find Next (⌘G) and Find and Replace (⌥⌘F).
 - **Workbooks:** every sheet of an .xlsx gets a tab along the bottom.
 - **Saves** to the same file and format (⌘S), or Save As (⇧⌘S) to another one. Undo covers everything, unsaved work
@@ -64,10 +66,20 @@ and other sheets with `Sheet2!B3` or `'My Sheet'!B3`.
 A formula from an .xlsx that uses a function not on this list shows the result Excel last saved, and Excel
 recalculates it when the file is next opened there.
 
+Array formulas from an .xlsx (`{=SUM(A1:A3*B1:B3)}`, and ones that spill) are worked out too when Lean Sheets gets
+the result the file has. One it would work out differently keeps the file's result, and so do all of them in a
+workbook with so many that working them out would hold up opening it.
+
 ## What it doesn't do (yet)
 
-- Text styling (bold, colours, borders) isn't shown or edited, though it's kept in the file. Merged cells show as
-  separate cells, and charts and images are kept but not shown.
+- Colours and borders aren't shown or edited, though they're kept in the file. Merged cells show as separate
+  cells, and charts and images are kept but not shown.
+- Array formulas can't be typed in, and a copy of one (Copy and Paste, Fill Down) is an ordinary formula, which
+  can give a different result. Cut and Paste keeps it an array formula when it's pasted in the same window before
+  anything else changes.
+- Where an array formula fills several cells, the formula bar and Copy show the number the file had in the cells
+  after the first. Deleting or inserting rows inside its range, or sorting across it, leaves the formula in its
+  first cell and plain values in the rest.
 - Sheets can't be added, renamed or removed.
 - Inserting or deleting rows and columns updates formulas, merged cells, selections and conditional formatting
   ranges. It doesn't update defined names or chart ranges.
