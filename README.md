@@ -79,9 +79,10 @@ Fill Down, Cut and Paste) is an array formula too.
   the file's result, so a copy can show something else than Excel will (#NAME? for a function Lean Sheets doesn't
   have) until Excel opens the file and recalculates it. Pasted into a CSV, a copy is an ordinary formula.
 - Where an array formula fills several cells, the cells after the first show their result in the formula bar, not
-  the formula. Pasting over part of the range, deleting or inserting rows inside it, or sorting across it, leaves
-  the formula in its first cell and its results as plain values in the rest (Excel refuses these changes
-  instead). The same is saved once one of those cells has been typed over or cleared.
+  the formula. Typing in one of them or clearing it, pasting over part of the range, deleting or inserting rows
+  or columns inside it, or sorting across it, leaves the formula in its first cell and its results as plain
+  values in the rest (Excel refuses these changes instead). So does copying a range that has an empty result
+  in it.
 - Sheets can't be added, renamed or removed.
 - Inserting or deleting rows and columns updates formulas, merged cells, selections and conditional formatting
   ranges. It doesn't update defined names or chart ranges.
