@@ -1,4 +1,5 @@
-// Draws the app icon: a 3x3 sheet filled with living water almost to the brim, its surface one wave.
+// Draws the app icon: a sheet (a narrow row-number column, two wide columns, five rows) filled with living
+// water almost to the brim, its surface one wave.
 // Full (filled to the brim) and Alive (the water moves), in one simple shape.
 // Usage: swift scripts/make-icon.swift out.png
 import AppKit
@@ -28,13 +29,10 @@ let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { _
     water.close()
     NSGradient(starting: rgb(0.22, 0.64, 1.0), ending: rgb(0.04, 0.40, 0.92))!.draw(in: water, angle: -90)
 
-    // The grid: three by three, in white.
+    // The grid, in white: a narrow row-number column, then two wide columns; five rows.
     NSColor.white.setFill()
-    for i in 1..<3 {
-        let t = CGFloat(i) * tile.width / 3
-        NSRect(x: tile.minX + t - 9, y: tile.minY, width: 18, height: tile.height).fill()
-        NSRect(x: tile.minX, y: tile.minY + t - 9, width: tile.width, height: 18).fill()
-    }
+    for x in [tile.minX + 190, tile.minX + 190 + 317] { NSRect(x: x - 8, y: tile.minY, width: 16, height: tile.height).fill() }
+    for i in 1..<5 { NSRect(x: tile.minX, y: tile.minY + CGFloat(i) * tile.height / 5 - 8, width: tile.width, height: 16).fill() }
     NSGraphicsContext.restoreGraphicsState()
     return true
 }

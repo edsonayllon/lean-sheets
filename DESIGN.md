@@ -113,7 +113,7 @@ It's defined in `Sources/LeanSheets/Theme.swift`.
 ## The icon
 
 The icon (drawn by `scripts/make-icon.swift`) is one simple shape, like the icons of the apps it sits beside: a
-three-by-three sheet filled with living water almost to the brim.
+sheet (a narrow row-number column, two wide columns and five rows) filled with living water almost to the brim.
 
 - **Full:** the sheet is filled to the brim, edge to edge, with only a sliver of the warm sheet showing above.
 - **Alive:** the water's surface is a wave, so the sheet is moving.
