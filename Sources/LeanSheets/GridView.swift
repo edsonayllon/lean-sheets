@@ -36,11 +36,13 @@ final class ColumnLayout {
 
 protocol GridViewDelegate: AnyObject {
     func gridSelectionDidChange(_ grid: GridView)
-    func grid(_ grid: GridView, commit changes: [CellAddress: String], actionName: String)
+    /// These three return false if the edit was refused: it would have changed part of an array formula.
+    @discardableResult
+    func grid(_ grid: GridView, commit changes: [CellAddress: String], actionName: String) -> Bool
     /// Paste and Fill: copies put in cells, some of them array formulas (by the cell each lands in).
-    func grid(_ grid: GridView, paste changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], cut: Bool, actionName: String)
+    func grid(_ grid: GridView, paste changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], cut: Bool, actionName: String) -> Bool
     /// Cut cells pasted in the same workbook: move them, and the formulas that point at them.
-    func grid(_ grid: GridView, moveCells cells: [[String]], arrays: [Workbook.ArrayCopy], from block: CellRange, sheet: Int, to: CellAddress)
+    func grid(_ grid: GridView, moveCells cells: [[String]], arrays: [Workbook.ArrayCopy], from block: CellRange, sheet: Int, to: CellAddress) -> Bool
     func grid(_ grid: GridView, editingTextDidChange text: String?)
     func gridContextMenu(_ grid: GridView) -> NSMenu?
     func gridDidChangeGeometry(_ grid: GridView)
@@ -639,7 +641,9 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
 
     @objc func delete(_ sender: Any?) { clearSelection() }
 
-    func clearSelection() {
+    /// False if the cells couldn't be cleared: part of an array formula can't be.
+    @discardableResult
+    func clearSelection() -> Bool {
         let s = usedSelection
         var changes: [CellAddress: String] = [:]
         for r in s.rows {
@@ -648,7 +652,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                 if !workbook.input(sheet: sheet, a).isEmpty { changes[a] = "" }
             }
         }
-        if !changes.isEmpty { delegate?.grid(self, commit: changes, actionName: "Clear") }
+        return changes.isEmpty || delegate?.grid(self, commit: changes, actionName: "Clear") == true
     }
 
     // MARK: Editing
@@ -767,14 +771,13 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
 
     static let cellsType = NSPasteboard.PasteboardType("org.leansheets.cells")
 
-    @objc func copy(_ sender: Any?) { writeClipboard(cut: false) }
+    @objc func copy(_ sender: Any?) { writeClipboard(clipboard(cut: false)) }
 
     /// Puts the selection on the pasteboard. A cut is marked with the workbook, sheet and edit count, so pasting
     /// it back into the same, unchanged workbook moves the cells as Excel does (formulas that point at them
     /// follow). A copy shifts relative references instead. Array formulas are listed, so they stay array
     /// formulas where they're pasted.
-    @discardableResult
-    private func writeClipboard(cut: Bool) -> [String: Any] {
+    private func clipboard(cut: Bool) -> (text: String, payload: [String: Any]) {
         let s = usedSelection
         let copied = workbook.copiedCells(sheet: sheet, s)
         var shown: [String] = []
@@ -782,14 +785,17 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
             let rowShown = s.cols.map { workbook.display(sheet: sheet, CellAddress(row: r, col: $0)).text }
             shown.append(rowShown.map { $0.contains("\t") || $0.contains("\n") ? "\"\($0.replacingOccurrences(of: "\"", with: "\"\""))\"" : $0 }.joined(separator: "\t"))
         }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(shown.joined(separator: "\n"), forType: .string)
         let payload: [String: Any] = ["row": s.start.row, "col": s.start.col, "cells": copied.cells,
                                       "arrays": copied.arrays.map(\.plist), "cut": cut,
                                       "doc": workbook.identifier, "sheet": sheet, "edits": workbook.editCount]
-        if let data = try? JSONSerialization.data(withJSONObject: payload) { pb.setData(data, forType: GridView.cellsType) }
-        return payload
+        return (shown.joined(separator: "\n"), payload)
+    }
+
+    private func writeClipboard(_ copied: (text: String, payload: [String: Any])) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(copied.text, forType: .string)
+        setClipboardPayload(copied.payload)
     }
 
     private func setClipboardPayload(_ payload: [String: Any]) {
@@ -799,10 +805,12 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
     }
 
     @objc func cut(_ sender: Any?) {
-        var payload = writeClipboard(cut: true)
-        clearSelection()
-        payload["edits"] = workbook.editCount  // after the clear, so any later change makes the cut stale
-        setClipboardPayload(payload)
+        // Taken before the cells are cleared, and put on the pasteboard only if they are. A cut that was
+        // refused would otherwise be pasted as a move of cells that are still where they were.
+        var copied = clipboard(cut: true)
+        guard clearSelection() else { return }
+        copied.payload["edits"] = workbook.editCount  // after the clear, so any later change makes the cut stale
+        writeClipboard(copied)
     }
 
     @objc func paste(_ sender: Any?) {
@@ -826,7 +834,8 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                 let width = max(1, cells.map(\.count).max() ?? 1)
                 let moved = CellRange(CellAddress(row: r, col: c), CellAddress(row: r + cells.count - 1, col: c + width - 1))
                 let to = selection.start
-                delegate?.grid(self, moveCells: cells, arrays: copies, from: moved, sheet: from, to: to)
+                // Refused, the cut cells are still on the pasteboard, to be pasted somewhere else.
+                guard delegate?.grid(self, moveCells: cells, arrays: copies, from: moved, sheet: from, to: to) == true else { return }
                 // Pasting again copies from the new place: the cells as they are there now, since the move
                 // rewrote the references between them.
                 let landed = workbook.copiedCells(sheet: sheet, CellRange(to, CellAddress(row: to.row + cells.count - 1, col: to.col + width - 1)))
@@ -881,7 +890,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
             }
         }
         // A cut that couldn't be moved keeps the results its array formulas showed; a copy is worked out.
-        delegate?.grid(self, paste: changes, arrays: arrays, cut: cutBlock != nil, actionName: "Paste")
+        guard delegate?.grid(self, paste: changes, arrays: arrays, cut: cutBlock != nil, actionName: "Paste") == true else { return }
         select(s.start, animated: false, scroll: false)
         select(CellAddress(row: s.start.row + rows - 1, col: s.start.col + cols - 1), extend: true, animated: true, scroll: false)
     }
@@ -912,7 +921,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                 copy(CellAddress(row: r, col: s.start.col), to: ((s.start.col + 1)...s.end.col).map { CellAddress(row: r, col: $0) })
             }
         }
-        if !changes.isEmpty { delegate?.grid(self, paste: changes, arrays: arrays, cut: false, actionName: down ? "Fill Down" : "Fill Right") }
+        if !changes.isEmpty { _ = delegate?.grid(self, paste: changes, arrays: arrays, cut: false, actionName: down ? "Fill Down" : "Fill Right") }
     }
 
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {

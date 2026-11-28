@@ -66,6 +66,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         if zoom > 0 { grid.zoom = CGFloat(zoom) }
 
         document.onChange = { [weak self] sheet, cells in self?.documentChanged(sheet: sheet, cells: cells) }
+        document.onRefuse = { [weak self] _, range in self?.refuse(range) }
         document.onReload = { [weak self] in self?.reloadAll() }
         reloadAll()
     }
@@ -138,19 +139,31 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         updateStatus()
     }
 
-    func grid(_ grid: GridView, commit changes: [CellAddress: String], actionName: String) {
-        sheetDocument?.setInputs(changes, sheet: sheetIndex, actionName: actionName)
+    func grid(_ grid: GridView, commit changes: [CellAddress: String], actionName: String) -> Bool {
+        sheetDocument?.setInputs(changes, sheet: sheetIndex, actionName: actionName) ?? false
     }
 
-    func grid(_ grid: GridView, paste changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], cut: Bool, actionName: String) {
-        sheetDocument?.paste(changes, arrays: arrays, cut: cut, sheet: sheetIndex, actionName: actionName)
+    func grid(_ grid: GridView, paste changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], cut: Bool, actionName: String) -> Bool {
+        sheetDocument?.paste(changes, arrays: arrays, cut: cut, sheet: sheetIndex, actionName: actionName) ?? false
     }
 
-    func grid(_ grid: GridView, moveCells cells: [[String]], arrays: [Workbook.ArrayCopy], from block: CellRange, sheet: Int, to: CellAddress) {
+    func grid(_ grid: GridView, moveCells cells: [[String]], arrays: [Workbook.ArrayCopy], from block: CellRange, sheet: Int, to: CellAddress) -> Bool {
         let onto = sheetIndex
-        sheetDocument?.perform("Paste", sheet: onto) { book in
+        let covered = CellRange(to, CellAddress(row: to.row + block.rowCount - 1, col: to.col + block.colCount - 1))
+        return sheetDocument?.perform("Paste", sheet: onto, edit: .move(onto: covered)) { book in
             book.moveCells(cells, arrays: arrays, from: block, sheet: sheet, to: to, sheet: onto)
-        }
+        } ?? false
+    }
+
+    /// An edit was refused because it would have changed part of the array formula in `range`. An alert, as in
+    /// Excel: a line in the status bar would be gone with the next move of the selection.
+    private func refuse(_ range: CellRange) {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = "You can't change part of an array formula."
+        alert.informativeText = "Cells \(range.description) hold one array formula. Clear, cut, paste over or delete all of them at once, or edit the formula in \(range.start.description)."
+        alert.addButton(withTitle: "OK")
+        alert.beginSheetModal(for: window)
     }
 
     func grid(_ grid: GridView, editingTextDidChange text: String?) {
@@ -383,7 +396,9 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         let s = grid.usedSelection
         let at = below ? s.end.row + 1 : s.start.row
         let n = s.rowCount
-        sheetDocument?.perform(n > 1 ? "Insert Rows" : "Insert Row", sheet: sheetIndex) { $0.insertRows(sheet: sheetIndex, at: at, count: n) }
+        guard sheetDocument?.perform(n > 1 ? "Insert Rows" : "Insert Row", sheet: sheetIndex, edit: .insertRows(at: at, count: n), {
+            $0.insertRows(sheet: sheetIndex, at: at, count: n)
+        }) == true else { return }
         grid.selectRows(at, at + n - 1)
         grid.pulse((at..<(at + n)).flatMap { r in (0..<max(1, workbook.usedSize(sheet: sheetIndex).cols)).map { CellAddress(row: r, col: $0) } })
     }
@@ -393,25 +408,29 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         let s = grid.usedSelection
         let at = after ? s.end.col + 1 : s.start.col
         let n = s.colCount
-        sheetDocument?.perform(n > 1 ? "Insert Columns" : "Insert Column", sheet: sheetIndex) { $0.insertColumns(sheet: sheetIndex, at: at, count: n) }
+        guard sheetDocument?.perform(n > 1 ? "Insert Columns" : "Insert Column", sheet: sheetIndex, edit: .insertColumns(at: at, count: n), {
+            $0.insertColumns(sheet: sheetIndex, at: at, count: n)
+        }) == true else { return }
         grid.selectColumns(at, at + n - 1)
     }
 
     @objc func deleteRows(_ sender: Any?) {
         if grid.isEditing { grid.cancelEditing() }
         let s = grid.usedSelection
-        sheetDocument?.perform(s.rowCount > 1 ? "Delete Rows" : "Delete Row", sheet: sheetIndex) {
+        guard sheetDocument?.perform(s.rowCount > 1 ? "Delete Rows" : "Delete Row", sheet: sheetIndex,
+                                     edit: .deleteRows(at: s.start.row, count: s.rowCount), {
             $0.deleteRows(sheet: sheetIndex, at: s.start.row, count: s.rowCount)
-        }
+        }) == true else { return }
         grid.select(CellAddress(row: s.start.row, col: grid.active.col))
     }
 
     @objc func deleteColumns(_ sender: Any?) {
         if grid.isEditing { grid.cancelEditing() }
         let s = grid.usedSelection
-        sheetDocument?.perform(s.colCount > 1 ? "Delete Columns" : "Delete Column", sheet: sheetIndex) {
+        guard sheetDocument?.perform(s.colCount > 1 ? "Delete Columns" : "Delete Column", sheet: sheetIndex,
+                                     edit: .deleteColumns(at: s.start.col, count: s.colCount), {
             $0.deleteColumns(sheet: sheetIndex, at: s.start.col, count: s.colCount)
-        }
+        }) == true else { return }
         grid.select(CellAddress(row: grid.active.row, col: s.start.col))
     }
 
@@ -431,7 +450,9 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         }
         guard rows.count > 1 else { NSSound.beep(); return }
         let column = grid.active.col
-        sheetDocument?.perform("Sort", sheet: sheetIndex) { $0.sortRows(sheet: sheetIndex, rows: rows, by: column, ascending: ascending) }
+        guard sheetDocument?.perform("Sort", sheet: sheetIndex, edit: .sort(rows: rows), {
+            $0.sortRows(sheet: sheetIndex, rows: rows, by: column, ascending: ascending)
+        }) == true else { return }
         grid.pulse(rows.prefix(200).map { CellAddress(row: $0, col: column) })
     }
 

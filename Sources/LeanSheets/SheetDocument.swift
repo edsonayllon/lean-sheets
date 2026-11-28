@@ -138,40 +138,61 @@ final class SheetDocument: NSDocument {
 
     // MARK: Editing (every change goes through here, so it can be undone)
 
-    func setInputs(_ changes: [CellAddress: String], sheet: Int, actionName: String) {
-        // Typing into an array formula's range ends the array formula, which is more than these cells' text
-        // changing (and can be no change to their text at all), so undo restores the workbook as it was.
+    /// Called when an edit is refused because it would have changed part of the array formula in `range`.
+    var onRefuse: ((_ sheet: Int, _ range: CellRange) -> Void)?
+
+    /// Whether `edit` is refused: an array formula that fills several cells can't be changed in part. The
+    /// workbook would refuse it too; asking first is how the window gets to say why.
+    private func refuses(_ edit: Workbook.Edit, sheet: Int) -> Bool {
+        guard let range = workbook.arrayFormula(splitBy: edit, sheet: sheet) else { return false }
+        onRefuse?(sheet, range)
+        return true
+    }
+
+    /// Typing and clearing. Like `paste` and `perform`, it returns false if the edit was refused.
+    @discardableResult
+    func setInputs(_ changes: [CellAddress: String], sheet: Int, actionName: String) -> Bool {
+        if refuses(.inputs(changes), sheet: sheet) { return false }
+        // An edit to an array formula's cells that's allowed (a new formula for it, or all of it cleared) is
+        // more than those cells' text changing, so undo restores the workbook as it was.
         if workbook.coversArrayFormulas(sheet: sheet, changes.keys) {
             perform(actionName, sheet: sheet) { $0.setInputs(sheet: sheet, changes) }
-            return
+            return true
         }
         var old: [CellAddress: String] = [:]
         for a in changes.keys { old[a] = workbook.input(sheet: sheet, a) }
-        guard old != changes else { return }
+        guard old != changes else { return true }
         workbook.setInputs(sheet: sheet, changes)
         undoManager?.registerUndo(withTarget: self) { doc in
             doc.setInputs(old, sheet: sheet, actionName: actionName)
         }
         undoManager?.setActionName(actionName)
         onChange?(sheet, Array(changes.keys))
+        return true
     }
 
     /// Paste and Fill. Where array formulas come or go, more changes than what's typed in the cells, so undo
     /// restores the workbook as it was.
-    func paste(_ changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], cut: Bool, sheet: Int, actionName: String) {
+    @discardableResult
+    func paste(_ changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], cut: Bool, sheet: Int, actionName: String) -> Bool {
+        if refuses(.paste(changes), sheet: sheet) { return false }
         guard !arrays.isEmpty || workbook.coversArrayFormulas(sheet: sheet, changes.keys) else {
-            setInputs(changes, sheet: sheet, actionName: actionName)
-            return
+            return setInputs(changes, sheet: sheet, actionName: actionName)
         }
         perform(actionName, sheet: sheet) { $0.paste(sheet: sheet, changes, arrays: arrays, cut: cut) }
+        return true
     }
 
     /// A change to the sheet's shape (insert, delete, sort, widths). Undo restores the whole workbook as it was.
-    func perform(_ actionName: String, sheet: Int, _ body: (Workbook) -> Void) {
+    /// `edit` says what the change is, when it's one that an array formula can stop.
+    @discardableResult
+    func perform(_ actionName: String, sheet: Int, edit: Workbook.Edit? = nil, _ body: (Workbook) -> Void) -> Bool {
+        if let edit, refuses(edit, sheet: sheet) { return false }
         let before = workbook.snapshot()
         body(workbook)
         registerRestore(before, after: workbook.snapshot(), actionName: actionName, sheet: sheet)
         onChange?(sheet, nil)
+        return true
     }
 
     private func registerRestore(_ snapshot: Workbook.Snapshot, after: Workbook.Snapshot, actionName: String, sheet: Int) {

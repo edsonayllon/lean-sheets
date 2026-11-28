@@ -181,15 +181,16 @@ final class ReviewFix3Tests: XCTestCase {
         XCTAssertTrue(xml.contains("<f t=\"array\" ref=\"D5:D7\">"), xml)
     }
 
-    func testARowDeletedInsideAnArrayRangeDoesNotLetItCoverOtherCells() throws {
+    func testARowInsideAnArrayRangeCantBeDeleted() throws {
+        // Excel refuses it too. Saved as D5:D7 with a row gone, the range would take in the 99 that moved up.
         let w = try book(range + "<row r=\"8\"><c r=\"D8\"><v>99</v></c></row>")
-        w.deleteRows(sheet: 1, at: 5, count: 1)  // row 6, the middle of D5:D7
-        XCTAssertEqual(w.value(sheet: 1, a("D7")), .number(99))
-        let xml = try sheet2(w)
-        // Still D5:D7, the range would take in the 99 that moved up, and Excel would write the array over it.
-        XCTAssertTrue(xml.contains("<c r=\"D5\"><f t=\"array\" ref=\"D5\">A1:A3*B1:B3</f><v>6</v></c>"), xml)
-        XCTAssertTrue(xml.contains("<c r=\"D6\"><v>42</v></c>"), xml)
-        XCTAssertTrue(xml.contains("<c r=\"D7\"><v>99</v></c>"), xml)
+        let before = try sheet2(w)
+        XCTAssertFalse(w.deleteRows(sheet: 1, at: 5, count: 1))  // row 6, the middle of D5:D7
+        XCTAssertEqual(try sheet2(w), before)
+        // All its rows at once is fine.
+        XCTAssertTrue(w.deleteRows(sheet: 1, at: 4, count: 3))
+        XCTAssertEqual(w.value(sheet: 1, a("D5")), .number(99))
+        XCTAssertFalse(try sheet2(w).contains("t=\"array\""))
     }
 
     func testAnArrayRangeThatMovesWholeKeepsItsRange() throws {
