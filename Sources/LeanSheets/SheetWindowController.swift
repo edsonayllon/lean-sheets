@@ -280,7 +280,14 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     }
 
     @objc func focusSearch(_ sender: Any?) {
-        if let field = searchField { window?.makeFirstResponder(field) }
+        // The field in the toolbar now. The toolbar can ask for the item again (for its Customise sheet),
+        // and the one remembered last may be a copy that's gone.
+        func find(in view: NSView?) -> FindField? {
+            guard let view else { return nil }
+            return view as? FindField ?? view.subviews.lazy.compactMap { find(in: $0) }.first
+        }
+        if let shown = window?.toolbar?.items.lazy.compactMap({ find(in: $0.view) }).first { findField = shown }
+        if let field = searchField, field.window === window { window?.makeFirstResponder(field) }
     }
 
     @objc func findNext(_ sender: Any?) { find(backwards: false) }
