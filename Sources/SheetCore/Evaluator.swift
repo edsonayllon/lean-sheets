@@ -1,0 +1,676 @@
+import Foundation
+
+/// Where the evaluator reads cells from.
+protocol FormulaHost: AnyObject {
+    func cellValue(sheet: Int, row: Int, col: Int) -> CellValue
+    func sheetIndex(named: String) -> Int?
+    /// Rows and columns that hold anything, so whole-column references stay cheap.
+    func usedSize(sheet: Int) -> (rows: Int, cols: Int)
+    var date1904: Bool { get }
+}
+
+/// Marks a formula we can't evaluate (an unknown function or a defined name). The file's cached result is shown
+/// instead, when there is one.
+let unsupportedError = "#UNSUPPORTED"
+
+struct Evaluator {
+    let host: FormulaHost
+    let sheet: Int
+
+    enum Result {
+        case value(CellValue)
+        case range(sheet: Int, rows: ClosedRange<Int>, cols: ClosedRange<Int>)
+    }
+
+    func evaluate(_ e: Expr) -> CellValue {
+        scalar(eval(e))
+    }
+
+    // MARK: Core
+
+    func eval(_ e: Expr) -> Result {
+        switch e {
+        case .number(let n): return .value(.number(n))
+        case .text(let s): return .value(.text(s))
+        case .bool(let b): return .value(.bool(b))
+        case .error(let s): return .value(.error(s))
+        case .missing: return .value(.empty)
+        case .ref(let r):
+            guard let s = sheetFor(r), let row = r.row else { return .value(.error("#REF!")) }
+            return .range(sheet: s, rows: row...row, cols: r.col...r.col)
+        case .range(let a, let b):
+            guard let s = sheetFor(a) else { return .value(.error("#REF!")) }
+            if a.row == nil {
+                let used = host.usedSize(sheet: s)
+                return .range(sheet: s, rows: 0...max(0, used.rows - 1), cols: min(a.col, b.col)...max(a.col, b.col))
+            }
+            return .range(sheet: s, rows: min(a.row!, b.row!)...max(a.row!, b.row!), cols: min(a.col, b.col)...max(a.col, b.col))
+        case .unary(let op, let inner):
+            let v = evaluate(inner)
+            if case .error = v { return .value(v) }
+            guard let n = number(v) else { return .value(.error("#VALUE!")) }
+            return .value(.number(op == "-" ? -n : n))
+        case .percent(let inner):
+            let v = evaluate(inner)
+            if case .error = v { return .value(v) }
+            guard let n = number(v) else { return .value(.error("#VALUE!")) }
+            return .value(.number(n / 100))
+        case .binary(let op, let l, let r):
+            return .value(binary(op, evaluate(l), evaluate(r)))
+        case .call(let name, let args):
+            return .value(call(name, args))
+        }
+    }
+
+    func sheetFor(_ r: FormulaRef) -> Int? {
+        guard let name = r.sheet else { return sheet }
+        return host.sheetIndex(named: name)
+    }
+
+    func scalar(_ r: Result) -> CellValue {
+        switch r {
+        case .value(let v): return v
+        case .range(let s, let rows, let cols):
+            // A multi-cell range used as a single value: take its first cell, like implicit intersection would
+            // for the common case.
+            return host.cellValue(sheet: s, row: rows.lowerBound, col: cols.lowerBound)
+        }
+    }
+
+    func binary(_ op: String, _ a: CellValue, _ b: CellValue) -> CellValue {
+        if case .error = a { return a }
+        if case .error = b { return b }
+        switch op {
+        case "&": return .text(text(a) + text(b))
+        case "=", "<>", "<", ">", "<=", ">=":
+            let c = compare(a, b)
+            switch op {
+            case "=": return .bool(c == 0)
+            case "<>": return .bool(c != 0)
+            case "<": return .bool(c < 0)
+            case ">": return .bool(c > 0)
+            case "<=": return .bool(c <= 0)
+            default: return .bool(c >= 0)
+            }
+        default:
+            guard let x = number(a), let y = number(b) else { return .error("#VALUE!") }
+            switch op {
+            case "+": return .number(x + y)
+            case "-": return .number(x - y)
+            case "*": return .number(x * y)
+            case "/": return y == 0 ? .error("#DIV/0!") : .number(x / y)
+            case "^":
+                let r = pow(x, y)
+                return r.isNaN || r.isInfinite ? .error("#NUM!") : .number(r)
+            default: return .error("#ERROR!")
+            }
+        }
+    }
+
+    // MARK: Coercion
+
+    func number(_ v: CellValue) -> Double? {
+        switch v {
+        case .number(let n): return n
+        case .bool(let b): return b ? 1 : 0
+        case .empty: return 0
+        case .text(let s):
+            let t = s.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty { return nil }
+            return CellInput.parseNumber(t)
+        case .error: return nil
+        }
+    }
+
+    func text(_ v: CellValue) -> String {
+        switch v {
+        case .number(let n): return NumberFormat.general(n)
+        case .text(let s): return s
+        case .bool(let b): return b ? "TRUE" : "FALSE"
+        case .empty: return ""
+        case .error(let e): return e
+        }
+    }
+
+    func bool(_ v: CellValue) -> Bool? {
+        switch v {
+        case .bool(let b): return b
+        case .number(let n): return n != 0
+        case .empty: return false
+        case .text(let s):
+            if s.uppercased() == "TRUE" { return true }
+            if s.uppercased() == "FALSE" { return false }
+            return nil
+        case .error: return nil
+        }
+    }
+
+    /// Spreadsheet ordering: numbers < text < booleans; text compares case-insensitively.
+    func compare(_ a: CellValue, _ b: CellValue) -> Int {
+        func rank(_ v: CellValue) -> Int {
+            switch v {
+            case .number, .empty: return 0
+            case .text: return 1
+            case .bool: return 2
+            case .error: return 3
+            }
+        }
+        var a = a, b = b
+        if a == .empty { if case .text = b { a = .text("") } else if case .bool = b { a = .bool(false) } }
+        if b == .empty { if case .text = a { b = .text("") } else if case .bool = a { b = .bool(false) } }
+        let ra = rank(a), rb = rank(b)
+        if ra != rb { return ra < rb ? -1 : 1 }
+        switch (a, b) {
+        case (.text(let x), .text(let y)):
+            let r = x.compare(y, options: [.caseInsensitive])
+            return r == .orderedAscending ? -1 : (r == .orderedSame ? 0 : 1)
+        case (.bool(let x), .bool(let y)):
+            return x == y ? 0 : (!x ? -1 : 1)
+        default:
+            let x = number(a) ?? 0, y = number(b) ?? 0
+            return x == y ? 0 : (x < y ? -1 : 1)
+        }
+    }
+
+    // MARK: Argument helpers
+
+    /// Every value in the arguments, flattened. Values that came from ranges are flagged, since aggregate
+    /// functions skip text and booleans in ranges but count them when typed directly.
+    func values(_ args: [Expr]) -> [(value: CellValue, fromRange: Bool)] {
+        var out: [(CellValue, Bool)] = []
+        for a in args {
+            switch eval(a) {
+            case .value(let v): out.append((v, false))
+            case .range(let s, let rows, let cols):
+                for r in rows { for c in cols { out.append((host.cellValue(sheet: s, row: r, col: c), true)) } }
+            }
+        }
+        return out
+    }
+
+    /// Numbers for SUM-like functions, or the first error.
+    func numbers(_ args: [Expr]) -> Result2 {
+        var out: [Double] = []
+        for (v, fromRange) in values(args) {
+            switch v {
+            case .number(let n): out.append(n)
+            case .error: return .failure(v)
+            case .empty: continue
+            case .bool(let b): if !fromRange { out.append(b ? 1 : 0) }
+            case .text(let s):
+                if !fromRange {
+                    guard let n = CellInput.parseNumber(s) else { return .failure(.error("#VALUE!")) }
+                    out.append(n)
+                }
+            }
+        }
+        return .success(out)
+    }
+
+    enum Result2 { case success([Double]), failure(CellValue) }
+
+    func grid(_ e: Expr) -> [[CellValue]]? {
+        switch eval(e) {
+        case .value(let v): return [[v]]
+        case .range(let s, let rows, let cols):
+            return rows.map { r in cols.map { c in host.cellValue(sheet: s, row: r, col: c) } }
+        }
+    }
+
+    func arg(_ args: [Expr], _ i: Int) -> CellValue {
+        i < args.count ? evaluate(args[i]) : .empty
+    }
+
+    func numArg(_ args: [Expr], _ i: Int, default d: Double? = nil) -> Double? {
+        if i >= args.count { return d }
+        if case .missing = args[i] { return d }
+        return number(evaluate(args[i]))
+    }
+
+    // MARK: Criteria (COUNTIF and friends)
+
+    func matches(_ v: CellValue, criterion: CellValue) -> Bool {
+        var op = "="
+        var operand: CellValue = criterion
+        if case .text(let s) = criterion {
+            for candidate in ["<=", ">=", "<>", "<", ">", "="] where s.hasPrefix(candidate) {
+                op = candidate
+                let rest = String(s.dropFirst(candidate.count))
+                operand = CellInput.parseNumber(rest).map(CellValue.number) ?? (rest.isEmpty ? .empty : .text(rest))
+                break
+            }
+            if op == "=" && operand == criterion, let n = CellInput.parseNumber(s) { operand = .number(n) }
+        }
+        if case .text(let pattern) = operand, op == "=" || op == "<>", pattern.contains("*") || pattern.contains("?") {
+            let hit: Bool
+            if case .text(let s) = v { hit = wildcard(s, pattern) } else { hit = false }
+            return op == "=" ? hit : !hit
+        }
+        if operand == .empty {
+            return op == "=" ? (v == .empty || v == .text("")) : !(v == .empty || v == .text(""))
+        }
+        // Numbers only match numbers, text only text (for ordering comparisons).
+        switch (v, operand) {
+        case (.number, .number), (.text, .text), (.bool, .bool): break
+        case (.empty, _): return op == "<>"
+        default: return op == "<>"
+        }
+        let c = compare(v, operand)
+        switch op {
+        case "=": return c == 0
+        case "<>": return c != 0
+        case "<": return c < 0
+        case ">": return c > 0
+        case "<=": return c <= 0
+        default: return c >= 0
+        }
+    }
+
+    func wildcard(_ s: String, _ pattern: String) -> Bool {
+        var regex = "^"
+        var escape = false
+        for ch in pattern {
+            if escape { regex += NSRegularExpression.escapedPattern(for: String(ch)); escape = false; continue }
+            switch ch {
+            case "~": escape = true
+            case "*": regex += ".*"
+            case "?": regex += "."
+            default: regex += NSRegularExpression.escapedPattern(for: String(ch))
+            }
+        }
+        regex += "$"
+        return s.range(of: regex, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Indices (row, col) within `range` matching every (range, criterion) pair.
+    func conditionalCells(_ pairs: [(Expr, Expr)]) -> [(Int, Int)]? {
+        var grids: [[[CellValue]]] = []
+        var criteria: [CellValue] = []
+        for (r, c) in pairs {
+            guard let g = grid(r) else { return nil }
+            grids.append(g)
+            criteria.append(evaluate(c))
+        }
+        guard let first = grids.first else { return [] }
+        var hits: [(Int, Int)] = []
+        for r in 0..<first.count {
+            for c in 0..<first[r].count {
+                var ok = true
+                for (k, g) in grids.enumerated() {
+                    guard r < g.count, c < g[r].count, matches(g[r][c], criterion: criteria[k]) else { ok = false; break }
+                }
+                if ok { hits.append((r, c)) }
+            }
+        }
+        return hits
+    }
+
+    // MARK: Functions
+
+    func call(_ name: String, _ args: [Expr]) -> CellValue {
+        func agg(_ f: ([Double]) -> CellValue) -> CellValue {
+            switch numbers(args) {
+            case .success(let ns): return f(ns)
+            case .failure(let e): return e
+            }
+        }
+        func n(_ i: Int) -> Double? { numArg(args, i) }
+        func s(_ i: Int) -> CellValue { arg(args, i) }
+        func errorIn(_ vs: CellValue...) -> CellValue? {
+            for v in vs { if case .error = v { return v } }
+            return nil
+        }
+        func round(_ x: Double, _ digits: Double, _ mode: FloatingPointRoundingRule) -> Double {
+            let f = pow(10, digits.rounded(.towardZero))
+            let scaled = (x * f * 1e9).rounded() / 1e9  // absorb binary noise like 2.675 -> 2.67499999
+            return scaled.rounded(mode) / f
+        }
+
+        switch name {
+        // Aggregates
+        case "SUM": return agg { .number($0.reduce(0, +)) }
+        case "PRODUCT": return agg { .number($0.isEmpty ? 0 : $0.reduce(1, *)) }
+        case "AVERAGE": return agg { $0.isEmpty ? .error("#DIV/0!") : .number($0.reduce(0, +) / Double($0.count)) }
+        case "MIN": return agg { .number($0.min() ?? 0) }
+        case "MAX": return agg { .number($0.max() ?? 0) }
+        case "MEDIAN":
+            return agg { ns in
+                guard !ns.isEmpty else { return .error("#NUM!") }
+                let sorted = ns.sorted()
+                let m = sorted.count / 2
+                return .number(sorted.count % 2 == 1 ? sorted[m] : (sorted[m - 1] + sorted[m]) / 2)
+            }
+        case "STDEV", "STDEV.S", "STDEV.P", "VAR", "VAR.S", "VAR.P":
+            return agg { ns in
+                let population = name.hasSuffix(".P")
+                guard ns.count > (population ? 0 : 1) else { return .error("#DIV/0!") }
+                let mean = ns.reduce(0, +) / Double(ns.count)
+                let v = ns.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(ns.count - (population ? 0 : 1))
+                return .number(name.hasPrefix("VAR") ? v : v.squareRoot())
+            }
+        case "COUNT":
+            return .number(Double(values(args).filter { v, fromRange in
+                if case .number = v { return true }
+                if !fromRange, case .text(let t) = v { return CellInput.parseNumber(t) != nil }
+                if !fromRange, case .bool = v { return true }
+                return false
+            }.count))
+        case "COUNTA": return .number(Double(values(args).filter { $0.value != .empty }.count))
+        case "COUNTBLANK": return .number(Double(values(args).filter { $0.value == .empty || $0.value == .text("") }.count))
+
+        // Logic
+        case "IF":
+            let c = s(0)
+            if case .error = c { return c }
+            guard let b = bool(c) else { return .error("#VALUE!") }
+            if b { return args.count > 1 ? evaluate(args[1]) : .bool(true) }
+            return args.count > 2 ? evaluate(args[2]) : .bool(false)
+        case "IFS":
+            var i = 0
+            while i + 1 < args.count {
+                let c = evaluate(args[i])
+                if case .error = c { return c }
+                if bool(c) == true { return evaluate(args[i + 1]) }
+                i += 2
+            }
+            return .error("#N/A")
+        case "IFERROR":
+            let v = s(0)
+            if case .error = v { return s(1) }
+            return v
+        case "IFNA":
+            let v = s(0)
+            if v == .error("#N/A") { return s(1) }
+            return v
+        case "AND", "OR", "XOR":
+            var result = name == "AND"
+            var count = 0
+            for (v, _) in values(args) {
+                if case .error = v { return v }
+                if case .text = v { continue }
+                if v == .empty { continue }
+                guard let b = bool(v) else { continue }
+                count += 1
+                switch name {
+                case "AND": result = result && b
+                case "OR": result = result || b
+                default: result = result != b
+                }
+            }
+            return count == 0 ? .error("#VALUE!") : .bool(result)
+        case "NOT":
+            guard let b = bool(s(0)) else { return .error("#VALUE!") }
+            return .bool(!b)
+        case "TRUE": return .bool(true)
+        case "FALSE": return .bool(false)
+        case "SWITCH":
+            guard !args.isEmpty else { return .error("#N/A") }
+            let target = s(0)
+            var i = 1
+            while i + 1 < args.count {
+                if compare(evaluate(args[i]), target) == 0 { return evaluate(args[i + 1]) }
+                i += 2
+            }
+            return i < args.count ? evaluate(args[i]) : .error("#N/A")
+
+        // Math
+        case "ABS": return n(0).map { .number(abs($0)) } ?? .error("#VALUE!")
+        case "ROUND", "ROUNDUP", "ROUNDDOWN":
+            guard let x = n(0), let d = numArg(args, 1, default: 0) else { return .error("#VALUE!") }
+            let mode: FloatingPointRoundingRule = name == "ROUND" ? .toNearestOrAwayFromZero : (name == "ROUNDUP" ? .awayFromZero : .towardZero)
+            return .number(round(x, d, mode))
+        case "INT": return n(0).map { .number(floor($0)) } ?? .error("#VALUE!")
+        case "TRUNC":
+            guard let x = n(0), let d = numArg(args, 1, default: 0) else { return .error("#VALUE!") }
+            return .number(round(x, d, .towardZero))
+        case "MOD":
+            guard let x = n(0), let y = n(1) else { return .error("#VALUE!") }
+            if y == 0 { return .error("#DIV/0!") }
+            return .number(x - y * floor(x / y))
+        case "SQRT":
+            guard let x = n(0) else { return .error("#VALUE!") }
+            return x < 0 ? .error("#NUM!") : .number(x.squareRoot())
+        case "POWER":
+            guard let x = n(0), let y = n(1) else { return .error("#VALUE!") }
+            return binary("^", .number(x), .number(y))
+        case "EXP": return n(0).map { .number(Foundation.exp($0)) } ?? .error("#VALUE!")
+        case "LN":
+            guard let x = n(0), x > 0 else { return .error("#NUM!") }
+            return .number(Foundation.log(x))
+        case "LOG10":
+            guard let x = n(0), x > 0 else { return .error("#NUM!") }
+            return .number(Foundation.log10(x))
+        case "LOG":
+            guard let x = n(0), let b = numArg(args, 1, default: 10), x > 0, b > 0, b != 1 else { return .error("#NUM!") }
+            return .number(Foundation.log(x) / Foundation.log(b))
+        case "PI": return .number(Double.pi)
+        case "SIGN": return n(0).map { .number($0 > 0 ? 1 : ($0 < 0 ? -1 : 0)) } ?? .error("#VALUE!")
+        case "CEILING", "FLOOR", "MROUND":
+            guard let x = n(0), let m = numArg(args, 1, default: 1) else { return .error("#VALUE!") }
+            if m == 0 { return .number(0) }
+            let q = x / m
+            let r = name == "CEILING" ? ceil(q - 1e-12) : (name == "FLOOR" ? floor(q + 1e-12) : q.rounded())
+            return .number(r * m)
+
+        // Text
+        case "LEN": return .number(Double(text(s(0)).count))
+        case "UPPER": return .text(text(s(0)).uppercased())
+        case "LOWER": return .text(text(s(0)).lowercased())
+        case "PROPER": return .text(text(s(0)).capitalized)
+        case "TRIM":
+            return .text(text(s(0)).split(separator: " ", omittingEmptySubsequences: true).joined(separator: " "))
+        case "LEFT", "RIGHT":
+            let t = text(s(0))
+            guard let k = numArg(args, 1, default: 1), k >= 0 else { return .error("#VALUE!") }
+            return .text(String(name == "LEFT" ? t.prefix(Int(k)) : t.suffix(Int(k))))
+        case "MID":
+            let t = Array(text(s(0)))
+            guard let start = n(1), let len = n(2), start >= 1, len >= 0 else { return .error("#VALUE!") }
+            let a = min(t.count, Int(start) - 1), b = min(t.count, a + Int(len))
+            return .text(String(t[a..<b]))
+        case "CONCAT", "CONCATENATE":
+            var out = ""
+            for (v, _) in values(args) {
+                if case .error = v { return v }
+                out += text(v)
+            }
+            return .text(out)
+        case "TEXTJOIN":
+            guard args.count >= 3 else { return .error("#VALUE!") }
+            let sep = text(s(0))
+            let skipEmpty = bool(s(1)) ?? true
+            var parts: [String] = []
+            for (v, _) in values(Array(args.dropFirst(2))) {
+                if case .error = v { return v }
+                let t = text(v)
+                if skipEmpty && t.isEmpty { continue }
+                parts.append(t)
+            }
+            return .text(parts.joined(separator: sep))
+        case "SUBSTITUTE":
+            let t = text(s(0)), old = text(s(1)), new = text(s(2))
+            guard !old.isEmpty else { return .text(t) }
+            if let which = n(3), args.count > 3 {
+                var count = 0
+                var result = ""
+                var rest = Substring(t)
+                while let r = rest.range(of: old) {
+                    count += 1
+                    result += rest[..<r.lowerBound]
+                    result += count == Int(which) ? new : old
+                    rest = rest[r.upperBound...]
+                }
+                return .text(result + rest)
+            }
+            return .text(t.replacingOccurrences(of: old, with: new))
+        case "FIND", "SEARCH":
+            let needle = text(s(0)), hay = text(s(1))
+            let start = max(1, Int(numArg(args, 2, default: 1) ?? 1))
+            guard start <= hay.count + 1 else { return .error("#VALUE!") }
+            let from = hay.index(hay.startIndex, offsetBy: start - 1)
+            let options: String.CompareOptions = name == "SEARCH" ? [.caseInsensitive] : []
+            guard let r = hay.range(of: needle, options: options, range: from..<hay.endIndex) else { return .error("#VALUE!") }
+            return .number(Double(hay.distance(from: hay.startIndex, to: r.lowerBound) + 1))
+        case "REPT":
+            guard let k = n(1), k >= 0 else { return .error("#VALUE!") }
+            return .text(String(repeating: text(s(0)), count: Int(k)))
+        case "EXACT": return .bool(text(s(0)) == text(s(1)))
+        case "VALUE":
+            let v = s(0)
+            if case .number = v { return v }
+            return CellInput.parseNumber(text(v).trimmingCharacters(in: .whitespaces)).map(CellValue.number) ?? .error("#VALUE!")
+        case "TEXT":
+            let v = s(0)
+            if let e = errorIn(v) { return e }
+            guard let x = number(v) else { return .text(text(v)) }
+            return .text(NumberFormat.format(x, code: text(s(1)), date1904: host.date1904))
+
+        // Conditional aggregates
+        case "SUMIF", "AVERAGEIF", "COUNTIF":
+            guard args.count >= 2, let hits = conditionalCells([(args[0], args[1])]) else { return .error("#VALUE!") }
+            if name == "COUNTIF" { return .number(Double(hits.count)) }
+            guard let target = grid(args.count > 2 ? args[2] : args[0]) else { return .error("#VALUE!") }
+            let ns = hits.compactMap { (r, c) -> Double? in
+                guard r < target.count, c < target[r].count else { return nil }
+                return target[r][c].number
+            }
+            if name == "SUMIF" { return .number(ns.reduce(0, +)) }
+            return ns.isEmpty ? .error("#DIV/0!") : .number(ns.reduce(0, +) / Double(ns.count))
+        case "SUMIFS", "AVERAGEIFS", "MAXIFS", "MINIFS", "COUNTIFS":
+            let counting = name == "COUNTIFS"
+            let offset = counting ? 0 : 1
+            guard args.count >= offset + 2, (args.count - offset) % 2 == 0 else { return .error("#VALUE!") }
+            var pairs: [(Expr, Expr)] = []
+            var i = offset
+            while i + 1 < args.count { pairs.append((args[i], args[i + 1])); i += 2 }
+            guard let hits = conditionalCells(pairs) else { return .error("#VALUE!") }
+            if counting { return .number(Double(hits.count)) }
+            guard let target = grid(args[0]) else { return .error("#VALUE!") }
+            let ns = hits.compactMap { (r, c) -> Double? in
+                guard r < target.count, c < target[r].count else { return nil }
+                return target[r][c].number
+            }
+            switch name {
+            case "SUMIFS": return .number(ns.reduce(0, +))
+            case "MAXIFS": return .number(ns.max() ?? 0)
+            case "MINIFS": return .number(ns.min() ?? 0)
+            default: return ns.isEmpty ? .error("#DIV/0!") : .number(ns.reduce(0, +) / Double(ns.count))
+            }
+
+        // Lookup
+        case "VLOOKUP", "HLOOKUP":
+            guard args.count >= 3, let table = grid(args[1]), let index = n(2) else { return .error("#VALUE!") }
+            let key = s(0)
+            let exact = args.count > 3 ? !(bool(s(3)) ?? true) : false
+            let vertical = name == "VLOOKUP"
+            let count = vertical ? table.count : (table.first?.count ?? 0)
+            let k = Int(index) - 1
+            guard k >= 0, k < (vertical ? (table.first?.count ?? 0) : table.count) else { return .error("#REF!") }
+            func keyAt(_ i: Int) -> CellValue { vertical ? table[i][0] : table[0][i] }
+            func valueAt(_ i: Int) -> CellValue { vertical ? table[i][k] : table[k][i] }
+            if exact {
+                for i in 0..<count where matches(keyAt(i), criterion: key) || compare(keyAt(i), key) == 0 {
+                    if case .text = key, case .number = keyAt(i) { continue }
+                    return valueAt(i)
+                }
+                return .error("#N/A")
+            }
+            var found = -1
+            for i in 0..<count {
+                if compare(keyAt(i), key) <= 0 { found = i } else { break }
+            }
+            return found >= 0 ? valueAt(found) : .error("#N/A")
+        case "MATCH":
+            guard args.count >= 2, let table = grid(args[1]) else { return .error("#N/A") }
+            let list = table.count == 1 ? table[0] : table.map { $0.first ?? .empty }
+            let key = s(0)
+            let mode = Int(numArg(args, 2, default: 1) ?? 1)
+            if mode == 0 {
+                for (i, v) in list.enumerated() where compare(v, key) == 0 || matches(v, criterion: key) {
+                    return .number(Double(i + 1))
+                }
+                return .error("#N/A")
+            }
+            var found = -1
+            for (i, v) in list.enumerated() {
+                let c = compare(v, key)
+                if mode > 0 ? c <= 0 : c >= 0 { found = i } else { break }
+            }
+            return found >= 0 ? .number(Double(found + 1)) : .error("#N/A")
+        case "INDEX":
+            guard let table = grid(args.first ?? .missing) else { return .error("#REF!") }
+            var r = Int(numArg(args, 1, default: 0) ?? 0)
+            var c = Int(numArg(args, 2, default: 0) ?? 0)
+            if table.count == 1 && args.count == 2 { c = r; r = 1 }
+            if r == 0 { r = 1 }
+            if c == 0 { c = 1 }
+            guard r >= 1, r <= table.count, c >= 1, c <= table[r - 1].count else { return .error("#REF!") }
+            return table[r - 1][c - 1]
+        case "XLOOKUP":
+            guard args.count >= 3, let keys = grid(args[1]), let results = grid(args[2]) else { return .error("#VALUE!") }
+            let key = s(0)
+            let vertical = keys.count > 1
+            let list = vertical ? keys.map { $0.first ?? .empty } : (keys.first ?? [])
+            for (i, v) in list.enumerated() where compare(v, key) == 0 {
+                if vertical { return i < results.count ? (results[i].first ?? .empty) : .error("#N/A") }
+                return i < (results.first?.count ?? 0) ? results[0][i] : .error("#N/A")
+            }
+            return args.count > 3 ? s(3) : .error("#N/A")
+
+        // Dates
+        case "TODAY", "NOW":
+            let now = Date()
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = TimeZone.current
+            let c = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: now)
+            var serial = NumberFormat.serial(year: c.year!, month: c.month!, day: c.day!)
+            if name == "NOW" { serial += Double(c.hour! * 3600 + c.minute! * 60 + c.second!) / 86400 }
+            return .number(serial)
+        case "DATE":
+            guard let y = n(0), let m = n(1), let d = n(2) else { return .error("#VALUE!") }
+            var year = Int(y), month = Int(m)
+            if year < 1900 { year += 1900 }
+            year += (month - 1).floorDiv(12)
+            month = (month - 1).floorMod(12) + 1
+            return .number(NumberFormat.serial(year: year, month: month, day: 1) + d - 1)
+        case "YEAR", "MONTH", "DAY", "WEEKDAY", "HOUR", "MINUTE", "SECOND":
+            guard let x = n(0), x >= 0 else { return .error("#VALUE!") }
+            let p = NumberFormat.dateParts(x, date1904: host.date1904)
+            switch name {
+            case "YEAR": return .number(Double(p.year))
+            case "MONTH": return .number(Double(p.month))
+            case "DAY": return .number(Double(p.day))
+            case "HOUR": return .number(Double(p.hour))
+            case "MINUTE": return .number(Double(p.minute))
+            case "SECOND": return .number(Double(p.second))
+            default:
+                let type = Int(numArg(args, 1, default: 1) ?? 1)
+                let w = p.weekday  // 0 = Sunday
+                switch type {
+                case 2: return .number(Double((w + 6) % 7 + 1))
+                case 3: return .number(Double((w + 6) % 7))
+                default: return .number(Double(w + 1))
+                }
+            }
+        case "DAYS":
+            guard let a = n(0), let b = n(1) else { return .error("#VALUE!") }
+            return .number(floor(a) - floor(b))
+
+        // Information
+        case "ISBLANK": return .bool(s(0) == .empty)
+        case "ISNUMBER": if case .number = s(0) { return .bool(true) }; return .bool(false)
+        case "ISTEXT": if case .text = s(0) { return .bool(true) }; return .bool(false)
+        case "ISERROR": if case .error = s(0) { return .bool(true) }; return .bool(false)
+        case "ISNA": return .bool(s(0) == .error("#N/A"))
+        case "NA": return .error("#N/A")
+
+        default:
+            return .error(unsupportedError)
+        }
+    }
+}
+
+extension Int {
+    func floorDiv(_ d: Int) -> Int { Int((Double(self) / Double(d)).rounded(.down)) }
+    func floorMod(_ d: Int) -> Int { self - floorDiv(d) * d }
+}

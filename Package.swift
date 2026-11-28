@@ -1,0 +1,24 @@
+// swift-tools-version:5.9
+import PackageDescription
+
+// SheetCore (the CSV and Excel engine) builds on Linux as well as macOS, so its tests can run on a cheap Linux
+// runner. The app itself is AppKit, so it only exists in the package on macOS.
+var targets: [Target] = [
+    .systemLibrary(
+        name: "CZlib",
+        path: "Sources/CZlib",
+        providers: [.apt(["zlib1g-dev"])]
+    ),
+    .target(name: "SheetCore", dependencies: ["CZlib"], path: "Sources/SheetCore"),
+    .testTarget(name: "SheetCoreTests", dependencies: ["SheetCore"], path: "Tests/SheetCoreTests"),
+]
+
+#if os(macOS)
+targets.append(.executableTarget(name: "LeanSheets", dependencies: ["SheetCore"], path: "Sources/LeanSheets"))
+#endif
+
+let package = Package(
+    name: "LeanSheets",
+    platforms: [.macOS(.v13)],
+    targets: targets
+)

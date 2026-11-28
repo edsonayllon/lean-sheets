@@ -1,0 +1,510 @@
+import Foundation
+
+/// What an .xlsx cell looked like in the file, so an unedited cell is written back exactly as it was read.
+struct XLSXCell: Equatable {
+    var attrs: [XMLAttribute]  // everything but r
+    var inner: String  // the raw XML inside <c>
+    var style: Int?
+    var originalInput: String
+    var originalValue: CellValue  // for formulas, the cached result
+    var shared: Bool  // part of a shared formula; always written out in full
+}
+
+/// The parts of a worksheet's XML that Lean Sheets doesn't model, kept verbatim.
+struct XLSXSheetState: Equatable {
+    var path: String
+    var ns: String  // element prefix, usually ""
+    var prefix: String  // XML before <sheetData>
+    var suffix: String  // XML after </sheetData>
+    var cells: [CellAddress: XLSXCell] = [:]
+    var rowAttrs: [Int: [XMLAttribute]] = [:]
+    var colAttrs: [Int: [XMLAttribute]] = [:]
+}
+
+public struct Sheet: Equatable {
+    public var name: String
+    /// What's typed in each cell: "=SUM(A1:A3)", "42", "hello". Rows can be ragged; missing cells are empty.
+    public internal(set) var rows: [[String]]
+    /// Custom column widths in points.
+    public var columnWidths: [Int: Double] = [:]
+    public var defaultColumnWidth: Double?
+    var xlsx: XLSXSheetState?
+
+    public init(name: String, rows: [[String]] = []) {
+        self.name = name
+        self.rows = rows
+    }
+
+    public func input(_ a: CellAddress) -> String {
+        guard a.row >= 0, a.row < rows.count, a.col >= 0, a.col < rows[a.row].count else { return "" }
+        return rows[a.row][a.col]
+    }
+
+    mutating func set(_ value: String, at a: CellAddress) {
+        guard a.row >= 0, a.col >= 0 else { return }
+        if a.row >= rows.count {
+            if value.isEmpty { return }
+            rows.append(contentsOf: [[String]](repeating: [], count: a.row - rows.count + 1))
+        }
+        if a.col >= rows[a.row].count {
+            if value.isEmpty { return }
+            rows[a.row].append(contentsOf: [String](repeating: "", count: a.col - rows[a.row].count + 1))
+        }
+        rows[a.row][a.col] = value
+    }
+
+    public var rowCount: Int { rows.count }
+    public var columnCount: Int { rows.reduce(0) { Swift.max($0, $1.count) } }
+
+    /// Rows and columns up to the last non-empty cell.
+    public var usedSize: (rows: Int, cols: Int) {
+        var lastRow = -1, lastCol = -1
+        for (r, row) in rows.enumerated() {
+            if let c = row.lastIndex(where: { !$0.isEmpty }) {
+                lastRow = r
+                lastCol = Swift.max(lastCol, c)
+            }
+        }
+        return (lastRow + 1, lastCol + 1)
+    }
+}
+
+public enum CellKind { case empty, text, number, bool, error }
+
+public struct CellDisplay: Equatable {
+    public var text: String
+    public var kind: CellKind
+}
+
+/// An open spreadsheet: its sheets, and what's needed to save it back in the format it came from.
+public final class Workbook: FormulaHost {
+    public enum Format: Equatable {
+        case csv(CSVFormat)
+        case xlsx
+    }
+
+    public var sheets: [Sheet] {
+        didSet { invalidate() }
+    }
+    public var format: Format
+    var package: XLSXPackage?
+    public internal(set) var date1904 = false
+    /// Sheets whose column widths or columns changed, so their <cols> is rewritten on save.
+    var columnsEdited = Set<Int>()
+
+    private var memo: [Int: [CellAddress: CellValue]] = [:]
+    private var inProgress = Set<Key>()
+    private var parsed: [String: Expr] = [:]
+    private struct Key: Hashable { var sheet: Int; var cell: CellAddress }
+
+    public init(sheets: [Sheet], format: Format) {
+        self.sheets = sheets.isEmpty ? [Sheet(name: "Sheet1")] : sheets
+        self.format = format
+    }
+
+    /// A new, empty workbook. It types like a spreadsheet (dates, percentages) and saves as .xlsx by default.
+    public static func blank() -> Workbook {
+        Workbook(sheets: [Sheet(name: "Sheet1")], format: .xlsx)
+    }
+
+    // MARK: Opening and saving
+
+    public static func open(csv data: Data, name: String, delimiter: UInt8? = nil) -> Workbook {
+        let (rows, format) = CSV.parse(data, delimiter: delimiter)
+        let book = Workbook(sheets: [Sheet(name: name, rows: rows)], format: .csv(format))
+        book.originalExtent = (rows.count, rows.map(\.count).max() ?? 0)
+        return book
+    }
+
+    public static func open(xlsx data: Data) throws -> Workbook {
+        try XLSXReader.read(data)
+    }
+
+    /// How far the file that was opened reached, so a save doesn't add blank rows or columns left over from
+    /// edits that were cleared, and doesn't drop blank ones the file had.
+    var originalExtent: (rows: Int, cols: Int) = (0, 0)
+
+    /// The sheet as delimited text. A workbook that came from .xlsx is written as what's on screen.
+    public func csvData(sheet index: Int, format override: CSVFormat? = nil) -> Data {
+        var csvFormat = override ?? CSVFormat()
+        var keepFormulas = false
+        var extent = (rows: 0, cols: 0)
+        if case .csv(let f) = format {
+            csvFormat = override ?? f
+            keepFormulas = true
+            extent = originalExtent
+        }
+        let sheet = sheets[index]
+        let used = sheet.usedSize
+        let rowCount = max(used.rows, min(sheet.rows.count, extent.rows))
+        let colLimit = max(used.cols, extent.cols)
+        var rows: [[String]] = []
+        rows.reserveCapacity(rowCount)
+        for r in 0..<rowCount {
+            let row = sheet.rows[r]
+            let width = min(row.count, colLimit)
+            var out: [String] = []
+            out.reserveCapacity(width)
+            for c in 0..<width {
+                out.append(keepFormulas ? row[c] : display(sheet: index, CellAddress(row: r, col: c)).text)
+            }
+            rows.append(out)
+        }
+        return CSV.write(rows, format: csvFormat)
+    }
+
+    public func xlsxData() throws -> Data {
+        try XLSXWriter.write(self)
+    }
+
+    // MARK: Reading cells
+
+    public func input(sheet: Int, _ a: CellAddress) -> String { sheets[sheet].input(a) }
+
+    var rich: Bool { format == .xlsx }
+
+    public func value(sheet s: Int, _ a: CellAddress) -> CellValue {
+        guard s >= 0, s < sheets.count else { return .error("#REF!") }
+        let input = sheets[s].input(a)
+        if input.isEmpty { return .empty }
+        if let meta = sheets[s].xlsx?.cells[a], input == meta.originalInput, !input.hasPrefix("=") {
+            return meta.originalValue
+        }
+        switch CellInput.parse(input, rich: rich) {
+        case .empty: return .empty
+        case .number(let n), .percent(let n): return .number(n)
+        case .date(let n): return .number(date1904 ? n - 1462 : n)
+        case .bool(let b): return .bool(b)
+        case .text(let t): return .text(t)
+        case .formula(let body): return formulaValue(sheet: s, a, body: body)
+        }
+    }
+
+    private func formulaValue(sheet s: Int, _ a: CellAddress, body: String) -> CellValue {
+        if let v = memo[s]?[a] { return v }
+        let key = Key(sheet: s, cell: a)
+        if inProgress.contains(key) { return .error("#CIRC!") }
+        inProgress.insert(key)
+        defer { inProgress.remove(key) }
+
+        let expr: Expr
+        if let e = parsed[body] {
+            expr = e
+        } else {
+            expr = Formula.parse(body)
+            parsed[body] = expr
+        }
+        var v = Evaluator(host: self, sheet: s).evaluate(expr)
+        if v == .error(unsupportedError) {
+            if let meta = sheets[s].xlsx?.cells[a], meta.originalInput == sheets[s].input(a), meta.originalValue != .empty {
+                v = meta.originalValue
+            } else {
+                v = .error("#NAME?")
+            }
+        }
+        memo[s, default: [:]][a] = v
+        return v
+    }
+
+    /// Whether the cell holds a formula Lean Sheets could not evaluate itself (so it shows the file's last result).
+    public func isFormula(sheet s: Int, _ a: CellAddress) -> Bool { sheets[s].input(a).hasPrefix("=") }
+
+    func cellValue(sheet: Int, row: Int, col: Int) -> CellValue { value(sheet: sheet, CellAddress(row: row, col: col)) }
+
+    func sheetIndex(named name: String) -> Int? {
+        sheets.firstIndex { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+
+    /// The number format that applies to a cell: its style's, or one implied by how it was typed.
+    public func formatCode(sheet s: Int, _ a: CellAddress) -> String? {
+        if let style = sheets[s].xlsx?.cells[a]?.style, let code = package?.formatCode(style: style), code != "General" {
+            return code
+        }
+        guard rich else { return nil }
+        switch CellInput.parse(sheets[s].input(a), rich: true) {
+        case .date(let d): return d == floor(d) ? "yyyy-mm-dd" : "yyyy-mm-dd h:mm"
+        case .percent(let p): return (p * 100) == (p * 100).rounded() ? "0%" : "0.00%"
+        default: return nil
+        }
+    }
+
+    /// What the grid shows for a cell.
+    public func display(sheet s: Int, _ a: CellAddress) -> CellDisplay {
+        let input = sheets[s].input(a)
+        if input.isEmpty { return CellDisplay(text: "", kind: .empty) }
+        let v = value(sheet: s, a)
+        switch v {
+        case .empty: return CellDisplay(text: "", kind: .empty)
+        case .text(let t): return CellDisplay(text: t, kind: .text)
+        case .bool(let b): return CellDisplay(text: b ? "TRUE" : "FALSE", kind: .bool)
+        case .error(let e): return CellDisplay(text: e, kind: .error)
+        case .number(let n):
+            if !rich && !input.hasPrefix("=") { return CellDisplay(text: input, kind: .number) }
+            if let code = formatCode(sheet: s, a) {
+                if code == "@" { return CellDisplay(text: input, kind: .text) }
+                return CellDisplay(text: NumberFormat.format(n, code: code, date1904: date1904), kind: .number)
+            }
+            return CellDisplay(text: NumberFormat.general(n), kind: .number)
+        }
+    }
+
+    private var usedSizes: [Int: (rows: Int, cols: Int)] = [:]
+
+    private func invalidate() {
+        memo.removeAll(keepingCapacity: true)
+        usedSizes.removeAll()
+    }
+
+    /// Rows and columns up to the last filled cell (cached until the next edit).
+    public func usedSize(sheet s: Int) -> (rows: Int, cols: Int) {
+        if let size = usedSizes[s] { return size }
+        let size = sheets[s].usedSize
+        usedSizes[s] = size
+        return size
+    }
+
+    /// Everything an undo needs to put the workbook back.
+    public struct Snapshot {
+        fileprivate var sheets: [Sheet]
+        fileprivate var columnsEdited: Set<Int>
+        fileprivate var originalExtent: (rows: Int, cols: Int)
+    }
+
+    public func snapshot() -> Snapshot { Snapshot(sheets: sheets, columnsEdited: columnsEdited, originalExtent: originalExtent) }
+
+    public func restore(_ s: Snapshot) {
+        sheets = s.sheets
+        columnsEdited = s.columnsEdited
+        originalExtent = s.originalExtent
+    }
+
+    /// Forgets computed results (for volatile functions like TODAY).
+    public func recalculate() { invalidate() }
+
+    // MARK: Editing
+
+    public func setInput(sheet s: Int, _ a: CellAddress, _ value: String) {
+        sheets[s].set(value, at: a)
+    }
+
+    public func setInputs(sheet s: Int, _ changes: [CellAddress: String]) {
+        var sheet = sheets[s]
+        for (a, v) in changes { sheet.set(v, at: a) }
+        sheets[s] = sheet
+    }
+
+    public func setColumnWidth(sheet s: Int, column: Int, width: Double?) {
+        sheets[s].columnWidths[column] = width
+        columnsEdited.insert(s)
+    }
+
+    /// Inserts `count` empty rows before `row`, moving formulas and references along.
+    public func insertRows(sheet s: Int, at row: Int, count: Int) { shift(sheet: s, rows: true, at: row, count: count) }
+    public func deleteRows(sheet s: Int, at row: Int, count: Int) { shift(sheet: s, rows: true, at: row, count: -count) }
+    public func insertColumns(sheet s: Int, at col: Int, count: Int) { shift(sheet: s, rows: false, at: col, count: count) }
+    public func deleteColumns(sheet s: Int, at col: Int, count: Int) { shift(sheet: s, rows: false, at: col, count: -count) }
+
+    /// Where index `x` ends up after inserting (count > 0) or deleting (count < 0) at `k`; nil if deleted.
+    static func moved(_ x: Int, _ role: Formula.RefRole, at k: Int, count n: Int) -> Int? {
+        if n > 0 { return x >= k ? x + n : x }
+        let d = -n
+        let end = k + d - 1
+        if x < k { return x }
+        if x > end { return x - d }
+        switch role {
+        case .single: return nil
+        case .start: return k
+        case .end: return k - 1
+        }
+    }
+
+    private func shift(sheet s: Int, rows byRows: Bool, at k: Int, count n: Int) {
+        guard n != 0, k >= 0 else { return }
+        var all = sheets
+        let targetName = all[s].name
+
+        // Formulas on every sheet that point at this one.
+        for i in all.indices {
+            var sheet = all[i]
+            for r in sheet.rows.indices {
+                for c in sheet.rows[r].indices where sheet.rows[r][c].hasPrefix("=") {
+                    let body = String(sheet.rows[r][c].dropFirst())
+                    let rewritten = Formula.rewriteRefs(body) { ref, role in
+                        let pointsHere = ref.sheet.map { $0.caseInsensitiveCompare(targetName) == .orderedSame } ?? (i == s)
+                        guard pointsHere else { return ref }
+                        var out = ref
+                        if byRows {
+                            guard let row = ref.row else { return ref }
+                            guard let m = Workbook.moved(row, role, at: k, count: n) else { return nil }
+                            out.row = m
+                        } else {
+                            guard let m = Workbook.moved(ref.col, role, at: k, count: n) else { return nil }
+                            out.col = m
+                        }
+                        return out
+                    }
+                    if rewritten != body { sheet.rows[r][c] = "=" + rewritten }
+                }
+            }
+            all[i] = sheet
+        }
+
+        if case .csv = format {
+            if byRows { originalExtent.rows = max(0, originalExtent.rows + (k < originalExtent.rows ? n : 0)) }
+            else { originalExtent.cols = max(0, originalExtent.cols + (k < originalExtent.cols ? n : 0)) }
+        }
+
+        var sheet = all[s]
+        if byRows {
+            if n > 0 {
+                if k < sheet.rows.count { sheet.rows.insert(contentsOf: [[String]](repeating: [], count: n), at: k) }
+            } else if k < sheet.rows.count {
+                sheet.rows.removeSubrange(k..<min(sheet.rows.count, k - n))
+            }
+        } else {
+            for r in sheet.rows.indices {
+                if n > 0 {
+                    if k < sheet.rows[r].count { sheet.rows[r].insert(contentsOf: [String](repeating: "", count: n), at: k) }
+                } else if k < sheet.rows[r].count {
+                    sheet.rows[r].removeSubrange(k..<min(sheet.rows[r].count, k - n))
+                }
+            }
+            sheet.columnWidths = Workbook.shiftKeys(sheet.columnWidths, at: k, count: n)
+            columnsEdited.insert(s)
+        }
+
+        if var x = sheet.xlsx {
+            var cells: [CellAddress: XLSXCell] = [:]
+            for (a, cell) in x.cells {
+                var b = a
+                if byRows {
+                    guard let m = Workbook.moved(a.row, .single, at: k, count: n) else { continue }
+                    b.row = m
+                } else {
+                    guard let m = Workbook.moved(a.col, .single, at: k, count: n) else { continue }
+                    b.col = m
+                }
+                cells[b] = cell
+            }
+            x.cells = cells
+            if byRows {
+                x.rowAttrs = Workbook.shiftKeys(x.rowAttrs, at: k, count: n)
+            } else {
+                x.colAttrs = Workbook.shiftKeys(x.colAttrs, at: k, count: n)
+            }
+            x.prefix = XLSXWriter.shiftRefAttributes(x.prefix, rows: byRows, at: k, count: n)
+            x.suffix = XLSXWriter.shiftRefAttributes(x.suffix, rows: byRows, at: k, count: n)
+            sheet.xlsx = x
+        }
+        all[s] = sheet
+        sheets = all
+    }
+
+    static func shiftKeys<V>(_ dict: [Int: V], at k: Int, count n: Int) -> [Int: V] {
+        var out: [Int: V] = [:]
+        for (key, v) in dict {
+            if let m = moved(key, .single, at: k, count: n) { out[m] = v }
+        }
+        return out
+    }
+
+    /// Sorts rows `rows` of a sheet by the values in `column`. Empty cells always go last.
+    public func sortRows(sheet s: Int, rows: Range<Int>, by column: Int, ascending: Bool) {
+        guard rows.count > 1 else { return }
+        let evaluator = Evaluator(host: self, sheet: s)
+        let keyed = rows.map { r -> (Int, CellValue) in (r, value(sheet: s, CellAddress(row: r, col: column))) }
+        let order = keyed.sorted { a, b in
+            if a.1 == .empty || b.1 == .empty {
+                if a.1 == b.1 { return a.0 < b.0 }
+                return b.1 == .empty
+            }
+            let c = evaluator.compare(a.1, b.1)
+            if c == 0 { return a.0 < b.0 }
+            return ascending ? c < 0 : c > 0
+        }.map(\.0)
+
+        var sheet = sheets[s]
+        let width = sheet.columnCount
+        while sheet.rows.count < rows.upperBound { sheet.rows.append([]) }
+        let original = sheet.rows
+        let originalCells = sheet.xlsx?.cells
+        for (offset, from) in order.enumerated() {
+            let to = rows.lowerBound + offset
+            sheet.rows[to] = original[from]
+            if var x = sheet.xlsx, let cells = originalCells {
+                for c in 0..<max(width, 1) {
+                    x.cells[CellAddress(row: to, col: c)] = cells[CellAddress(row: from, col: c)]
+                }
+                sheet.xlsx = x
+            }
+        }
+        sheets[s] = sheet
+    }
+
+    /// Whether row 1 looks like column titles: every filled cell is text, and some column below it isn't.
+    public func hasHeaderRow(sheet s: Int) -> Bool {
+        let sheet = sheets[s]
+        guard sheet.rows.count >= 2, let first = sheet.rows.first, first.contains(where: { !$0.isEmpty }) else { return false }
+        for (c, _) in first.enumerated() {
+            let v = value(sheet: s, CellAddress(row: 0, col: c))
+            if case .number = v { return false }
+            if case .bool = v { return false }
+        }
+        let below = min(sheet.rows.count, 6)
+        for c in first.indices {
+            for r in 1..<below {
+                if case .number = value(sheet: s, CellAddress(row: r, col: c)) { return true }
+            }
+        }
+        // All text: still a header if the first row's values are distinct and not repeated just below.
+        let titles = first.filter { !$0.isEmpty }
+        return Set(titles).count == titles.count && sheet.rows[1] != first
+    }
+
+    /// Next cell after `from` (reading order, wrapping) whose shown text or formula contains `query`.
+    public func find(sheet s: Int, _ query: String, after from: CellAddress?, backwards: Bool = false) -> CellAddress? {
+        guard !query.isEmpty else { return nil }
+        let matches = allMatches(sheet: s, query)
+        guard !matches.isEmpty else { return nil }
+        guard let from else { return backwards ? matches.last : matches.first }
+        if backwards { return matches.last(where: { $0 < from }) ?? matches.last }
+        return matches.first(where: { $0 > from }) ?? matches.first
+    }
+
+    public func allMatches(sheet s: Int, _ query: String) -> [CellAddress] {
+        guard !query.isEmpty else { return [] }
+        var out: [CellAddress] = []
+        for (r, row) in sheets[s].rows.enumerated() {
+            for (c, input) in row.enumerated() where !input.isEmpty {
+                let a = CellAddress(row: r, col: c)
+                if input.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil ||
+                    display(sheet: s, a).text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil {
+                    out.append(a)
+                }
+            }
+        }
+        return out
+    }
+
+    /// Replaces `query` with `replacement` in every non-formula cell of a sheet. Returns how many cells changed.
+    @discardableResult
+    public func replaceAll(sheet s: Int, _ query: String, with replacement: String) -> Int {
+        guard !query.isEmpty else { return 0 }
+        var changes: [CellAddress: String] = [:]
+        for (r, row) in sheets[s].rows.enumerated() {
+            for (c, input) in row.enumerated() where !input.isEmpty {
+                let new = input.replacingOccurrences(of: query, with: replacement, options: [.caseInsensitive])
+                if new != input { changes[CellAddress(row: r, col: c)] = new }
+            }
+        }
+        if !changes.isEmpty { setInputs(sheet: s, changes) }
+        return changes.count
+    }
+
+    /// The input to put in `to` when copying `from`'s content there: formulas move their relative references.
+    public static func copiedInput(_ input: String, from: CellAddress, to: CellAddress) -> String {
+        guard input.hasPrefix("="), input.count > 1 else { return input }
+        return "=" + Formula.translate(String(input.dropFirst()), rows: to.row - from.row, cols: to.col - from.col)
+    }
+}
