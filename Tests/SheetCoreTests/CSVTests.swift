@@ -33,11 +33,13 @@ final class CSVTests: XCTestCase {
         XCTAssertEqual(book.input(sheet: 0, CellAddress(row: 0, col: 0)), "a")
         XCTAssertEqual(book.csvData(sheet: 0), bom)
 
-        let latin = "caf\u{E9},1\n".data(using: .windowsCP1252)!
+        let latin = Data([0x63, 0x61, 0x66, 0xE9, 0x2C, 0x93, 0x31, 0x94, 0x0A])  // café,“1” in Windows-1252
         let book2 = Workbook.open(csv: latin, name: "t")
         XCTAssertEqual(book2.input(sheet: 0, CellAddress(row: 0, col: 0)), "café")
-        XCTAssertEqual(book2.csvData(sheet: 0), latin)
-    }
+        XCTAssertEqual(book2.input(sheet: 0, CellAddress(row: 0, col: 1)), "“1”")
+        book2.setInput(sheet: 0, CellAddress(row: 0, col: 1), "€2")
+        XCTAssertEqual(book2.csvData(sheet: 0), Data([0x63, 0x61, 0x66, 0xE9, 0x2C, 0x80, 0x32, 0x0A]))
+            }
 
     func testEditKeepsEverythingElse() {
         let book = Workbook.open(csv: Data("\"a\",\"b\"\r\n\"1\",\"2\"\r\n".utf8), name: "t")

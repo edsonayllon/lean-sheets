@@ -56,8 +56,7 @@ public enum CSV {
         }
         if format.encoding == .utf8 && String(validatingUTF8Bytes: bytes) == nil {
             format.encoding = .windows1252
-            let text = String(data: Data(bytes), encoding: .windowsCP1252) ?? String(decoding: bytes, as: UTF8.self)
-            bytes = Array(text.utf8)
+            bytes = Array(Windows1252.decode(bytes).utf8)
         }
 
         format.delimiter = forced ?? sniffDelimiter(bytes)
@@ -195,8 +194,7 @@ public enum CSV {
         case .utf8:
             return Data((format.hasBOM ? [0xEF, 0xBB, 0xBF] : []) + out)
         case .windows1252:
-            let text = String(decoding: out, as: UTF8.self)
-            return text.data(using: .windowsCP1252, allowLossyConversion: false) ?? Data(out)
+            return Windows1252.encode(String(decoding: out, as: UTF8.self)) ?? Data(out)
         case .utf16LE, .utf16BE:
             let text = String(decoding: out, as: UTF8.self)
             let body = text.data(using: format.encoding == .utf16LE ? .utf16LittleEndian : .utf16BigEndian) ?? Data()
@@ -275,5 +273,36 @@ extension String {
             }
         }
         self = String(decoding: bytes, as: UTF8.self)
+    }
+}
+
+/// Windows-1252 by hand, since Foundation on Linux doesn't provide it.
+enum Windows1252 {
+    static let high: [UInt32] = [0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039,
+                                 0x0152, 0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+                                 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178]
+
+    static func decode(_ bytes: [UInt8]) -> String {
+        var s = String.UnicodeScalarView()
+        for b in bytes {
+            let v = b >= 0x80 && b < 0xA0 ? high[Int(b - 0x80)] : UInt32(b)
+            s.append(UnicodeScalar(v)!)
+        }
+        return String(s)
+    }
+
+    /// nil if the text has a character Windows-1252 can't hold.
+    static func encode(_ text: String) -> Data? {
+        var out = [UInt8]()
+        for u in text.unicodeScalars {
+            if u.value < 0x80 || (u.value >= 0xA0 && u.value <= 0xFF) {
+                out.append(UInt8(u.value))
+            } else if let i = high.firstIndex(of: u.value) {
+                out.append(UInt8(0x80 + i))
+            } else {
+                return nil
+            }
+        }
+        return Data(out)
     }
 }
