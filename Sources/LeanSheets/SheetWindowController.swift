@@ -142,6 +142,13 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         sheetDocument?.setInputs(changes, sheet: sheetIndex, actionName: actionName)
     }
 
+    func grid(_ grid: GridView, moveCells cells: [[String]], from block: CellRange, sheet: Int, to: CellAddress) {
+        let onto = sheetIndex
+        sheetDocument?.perform("Paste", sheet: onto) { book in
+            book.moveCells(cells, from: block, sheet: sheet, to: to, sheet: onto)
+        }
+    }
+
     func grid(_ grid: GridView, editingTextDidChange text: String?) {
         formulaField.stringValue = text ?? workbook.input(sheet: sheetIndex, grid.active)
     }

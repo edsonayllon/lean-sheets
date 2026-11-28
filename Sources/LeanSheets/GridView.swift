@@ -37,6 +37,8 @@ final class ColumnLayout {
 protocol GridViewDelegate: AnyObject {
     func gridSelectionDidChange(_ grid: GridView)
     func grid(_ grid: GridView, commit changes: [CellAddress: String], actionName: String)
+    /// Cut cells pasted in the same workbook: move them, and the formulas that point at them.
+    func grid(_ grid: GridView, moveCells cells: [[String]], from block: CellRange, sheet: Int, to: CellAddress)
     func grid(_ grid: GridView, editingTextDidChange text: String?)
     func gridContextMenu(_ grid: GridView) -> NSMenu?
     func gridDidChangeGeometry(_ grid: GridView)
@@ -765,9 +767,11 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
 
     @objc func copy(_ sender: Any?) { writeClipboard(cut: false) }
 
-    /// Puts the selection on the pasteboard. A cut is marked so pasting moves formulas as Excel does: references
-    /// inside the cut block follow it and the rest stay put. A copy shifts relative references instead.
-    private func writeClipboard(cut: Bool) {
+    /// Puts the selection on the pasteboard. A cut is marked with the workbook, sheet and edit count, so pasting
+    /// it back into the same, unchanged workbook moves the cells as Excel does (formulas that point at them
+    /// follow). A copy shifts relative references instead.
+    @discardableResult
+    private func writeClipboard(cut: Bool) -> [String: Any] {
         let s = usedSelection
         var inputs: [[String]] = []
         var shown: [String] = []
@@ -785,13 +789,23 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(shown.joined(separator: "\n"), forType: .string)
-        let payload: [String: Any] = ["row": s.start.row, "col": s.start.col, "cells": inputs, "cut": cut]
+        let payload: [String: Any] = ["row": s.start.row, "col": s.start.col, "cells": inputs, "cut": cut,
+                                      "doc": workbook.identifier, "sheet": sheet, "edits": workbook.editCount]
         if let data = try? JSONSerialization.data(withJSONObject: payload) { pb.setData(data, forType: GridView.cellsType) }
+        return payload
+    }
+
+    private func setClipboardPayload(_ payload: [String: Any]) {
+        if let data = try? JSONSerialization.data(withJSONObject: payload) {
+            NSPasteboard.general.setData(data, forType: GridView.cellsType)
+        }
     }
 
     @objc func cut(_ sender: Any?) {
-        writeClipboard(cut: true)
+        var payload = writeClipboard(cut: true)
         clearSelection()
+        payload["edits"] = workbook.editCount  // after the clear, so any later change makes the cut stale
+        setClipboardPayload(payload)
     }
 
     @objc func paste(_ sender: Any?) {
@@ -805,6 +819,24 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
             block = cells
             origin = CellAddress(row: r, col: c)
             isCut = obj["cut"] as? Bool == true
+            // A cut from this workbook with nothing changed since: move the cells, like Excel.
+            if isCut, obj["doc"] as? String == workbook.identifier, obj["edits"] as? Int == workbook.editCount,
+               let from = obj["sheet"] as? Int, from < workbook.sheets.count, !cells.isEmpty {
+                let width = max(1, cells.map(\.count).max() ?? 1)
+                let moved = CellRange(CellAddress(row: r, col: c), CellAddress(row: r + cells.count - 1, col: c + width - 1))
+                let to = selection.start
+                delegate?.grid(self, moveCells: cells, from: moved, sheet: from, to: to)
+                // Pasting again copies from the new place, as after a cut in Excel.
+                var payload = obj
+                payload["cut"] = false
+                payload["row"] = to.row
+                payload["col"] = to.col
+                payload["sheet"] = sheet
+                setClipboardPayload(payload)
+                select(to, animated: false, scroll: false)
+                select(CellAddress(row: to.row + cells.count - 1, col: to.col + width - 1), extend: true, animated: true, scroll: false)
+                return
+            }
         } else if let text = pb.string(forType: .string) {
             block = CSV.pastedBlock(text)
         }
