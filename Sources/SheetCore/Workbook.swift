@@ -31,9 +31,11 @@ public struct Sheet: Equatable {
     var xlsx: XLSXSheetState?
     /// For CSV: each row as read (its fields and its exact text), kept in step with inserts and deletes.
     var originalRows: [(fields: [String], text: String)?] = []
+    /// Fonts set in Lean Sheets, by cell. They're written into the workbook's styles on save.
+    public internal(set) var fontEdits: [CellAddress: CellFont] = [:]
 
     public static func == (a: Sheet, b: Sheet) -> Bool {
-        a.name == b.name && a.rows == b.rows && a.columnWidths == b.columnWidths && a.xlsx == b.xlsx
+        a.name == b.name && a.rows == b.rows && a.columnWidths == b.columnWidths && a.xlsx == b.xlsx && a.fontEdits == b.fontEdits
     }
 
     public init(name: String, rows: [[String]] = []) {
@@ -189,7 +191,9 @@ public final class Workbook: FormulaHost {
         case .number(let n), .percent(let n): return .number(n)
         case .date(let n): return .number(date1904 ? n - 1462 : n)
         case .bool(let b): return .bool(b)
-        case .text(let t): return .text(t)
+        case .text(let t):
+            if !rich, let n = CellInput.looseNumber(t) { return .number(n) }
+            return .text(t)
         case .formula(let body): return formulaValue(sheet: s, a, body: body)
         }
     }
@@ -243,6 +247,32 @@ public final class Workbook: FormulaHost {
         }
     }
 
+    /// Whether cells can carry fonts. A CSV can't store them, so only workbooks do.
+    public var supportsFonts: Bool { rich }
+
+    /// The font a workbook draws text in when a cell sets none (Calibri 11 in a new one).
+    public var defaultFont: CellFont {
+        package?.fonts.first ?? CellFont(name: "Calibri", size: 11)
+    }
+
+    /// The cell's font: one set here, or the one its style has in the file. nil for CSV.
+    public func font(sheet s: Int, _ a: CellAddress) -> CellFont? {
+        guard rich, s >= 0, s < sheets.count else { return nil }
+        if let f = sheets[s].fontEdits[a] { return f }
+        return package?.font(style: sheets[s].xlsx?.cells[a]?.style) ?? defaultFont
+    }
+
+    /// Changes the font of each cell. Does nothing for CSV.
+    public func setFonts(sheet s: Int, _ cells: [CellAddress], _ change: (CellFont) -> CellFont) {
+        guard rich else { return }
+        var sheet = sheets[s]
+        for a in cells {
+            let current = font(sheet: s, a) ?? defaultFont
+            sheet.fontEdits[a] = change(current)
+        }
+        sheets[s] = sheet
+    }
+
     /// What the grid shows for a cell.
     public func display(sheet s: Int, _ a: CellAddress) -> CellDisplay {
         let input = sheets[s].input(a)
@@ -254,7 +284,7 @@ public final class Workbook: FormulaHost {
         case .bool(let b): return CellDisplay(text: b ? "TRUE" : "FALSE", kind: .bool)
         case .error(let e): return CellDisplay(text: e, kind: .error)
         case .number(let n):
-            if !rich && !input.hasPrefix("=") { return CellDisplay(text: input, kind: .number) }
+            if !rich && !input.hasPrefix("=") { return CellDisplay(text: CellInput.readable(input), kind: .number) }
             if let code = formatCode(sheet: s, a) {
                 if code == "@" { return CellDisplay(text: input, kind: .text) }
                 return CellDisplay(text: NumberFormat.format(n, code: code, date1904: date1904), kind: .number)
@@ -397,6 +427,20 @@ public final class Workbook: FormulaHost {
             columnsEdited.insert(s)
         }
 
+        var edits: [CellAddress: CellFont] = [:]
+        for (a, f) in sheet.fontEdits {
+            var b = a
+            if byRows {
+                guard let m = Workbook.moved(a.row, .single, at: k, count: n) else { continue }
+                b.row = m
+            } else {
+                guard let m = Workbook.moved(a.col, .single, at: k, count: n) else { continue }
+                b.col = m
+            }
+            edits[b] = f
+        }
+        sheet.fontEdits = edits
+
         if var x = sheet.xlsx {
             var cells: [CellAddress: XLSXCell] = [:]
             for (a, cell) in x.cells {
@@ -453,9 +497,14 @@ public final class Workbook: FormulaHost {
         sheet.originalRows = []
         let original = sheet.rows
         let originalCells = sheet.xlsx?.cells
+        let originalFonts = sheet.fontEdits
+        for r in rows { for c in 0..<max(width, 1) { sheet.fontEdits[CellAddress(row: r, col: c)] = nil } }
         for (offset, from) in order.enumerated() {
             let to = rows.lowerBound + offset
             sheet.rows[to] = original[from]
+            for c in 0..<max(width, 1) {
+                if let f = originalFonts[CellAddress(row: from, col: c)] { sheet.fontEdits[CellAddress(row: to, col: c)] = f }
+            }
             if var x = sheet.xlsx, let cells = originalCells {
                 for c in 0..<max(width, 1) {
                     x.cells[CellAddress(row: to, col: c)] = cells[CellAddress(row: from, col: c)]

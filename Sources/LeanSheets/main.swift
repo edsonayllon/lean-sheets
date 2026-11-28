@@ -113,6 +113,14 @@ enum MainMenu {
         table.addItem(withTitle: "Sort Ascending", action: #selector(SheetWindowController.sortAscending(_:)), keyEquivalent: "")
         table.addItem(withTitle: "Sort Descending", action: #selector(SheetWindowController.sortDescending(_:)), keyEquivalent: "")
 
+        let format = submenu(main, "Format")
+        format.addItem(withTitle: "Bold", action: #selector(SheetWindowController.toggleBold(_:)), keyEquivalent: "b")
+        format.addItem(withTitle: "Italic", action: #selector(SheetWindowController.toggleItalic(_:)), keyEquivalent: "i")
+        format.addItem(withTitle: "Underline", action: #selector(SheetWindowController.toggleUnderline(_:)), keyEquivalent: "u")
+        item(format, "Strikethrough", #selector(SheetWindowController.toggleStrikethrough(_:)), "x", [.command, .shift])
+        format.addItem(.separator())
+        format.addItem(withTitle: "Show Fonts", action: #selector(SheetWindowController.showFonts(_:)), keyEquivalent: "t")
+
         let view = submenu(main, "View")
         view.addItem(withTitle: "Zoom In", action: #selector(SheetWindowController.zoomIn(_:)), keyEquivalent: "+")
         view.addItem(withTitle: "Zoom Out", action: #selector(SheetWindowController.zoomOut(_:)), keyEquivalent: "-")

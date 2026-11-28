@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import SheetCore
 
 extension NSToolbarItem.Identifier {
@@ -100,7 +101,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         grid.fitColumnsToContent()
         grid.reloadData()
         grid.select(CellAddress(row: 0, col: 0), animated: false)
-        content.scrollView.contentView.scroll(to: NSPoint(x: 0, y: -content.scrollView.contentInsets.top))
+        content.scrollView.contentView.scroll(to: NSPoint(x: -content.scrollView.contentInsets.left, y: -content.scrollView.contentInsets.top))
         content.bottomBar.setSheets(workbook.sheets.map(\.name), selected: index)
         content.refreshHeaders()
         updateMatches()
@@ -131,6 +132,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     // MARK: Grid delegate
 
     func gridSelectionDidChange(_ grid: GridView) {
+        if NSFontPanel.sharedFontPanelExists, NSFontPanel.shared.isVisible { syncFontPanel() }
         content.refreshHeaders()
         updateFormulaBar()
         updateStatus()
@@ -426,7 +428,99 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         grid.scrollToCell(grid.active)
     }
 
+    // MARK: Fonts
+
+    @objc func toggleBold(_ sender: Any?) { toggleFont("Bold", \.bold) }
+    @objc func toggleItalic(_ sender: Any?) { toggleFont("Italic", \.italic) }
+    @objc func toggleUnderline(_ sender: Any?) { toggleFont("Underline", \.underline) }
+    @objc func toggleStrikethrough(_ sender: Any?) { toggleFont("Strikethrough", \.strike) }
+
+    /// Turns a style on for every selected cell, or off if the active cell already has it.
+    private func toggleFont(_ name: String, _ key: WritableKeyPath<CellFont, Bool>) {
+        let on = !(workbook.font(sheet: sheetIndex, grid.active)?[keyPath: key] ?? false)
+        setFonts(name) { var f = $0; f[keyPath: key] = on; return f }
+    }
+
+    /// Font panel changes (typeface, size, weight) for the selected cells.
+    @objc func changeFont(_ sender: Any?) {
+        guard let manager = sender as? NSFontManager ?? Optional(NSFontManager.shared) else { return }
+        let current = grid.screenFont(workbook.font(sheet: sheetIndex, grid.active), bold: false)
+        let picked = manager.convert(current)
+        let base = workbook.defaultFont
+        let baseSize = base.size ?? 11
+        let size = (Double(picked.pointSize / grid.zoom) / 13 * baseSize * 2).rounded() / 2
+        let systemFamily = NSFont.systemFont(ofSize: 13).familyName
+        let family = picked.familyName == systemFamily ? nil : picked.familyName
+        let traits = manager.traits(of: picked)
+        setFonts("Font") { old in
+            var f = old
+            f.size = size
+            f.name = family ?? base.name
+            f.bold = traits.contains(.boldFontMask)
+            f.italic = traits.contains(.italicFontMask)
+            return f
+        }
+    }
+
+    @objc func showFonts(_ sender: Any?) {
+        guard workbook.supportsFonts else { offerWorkbook(then: nil); return }
+        syncFontPanel()
+        NSFontManager.shared.target = nil
+        NSFontManager.shared.orderFrontFontPanel(sender)
+    }
+
+    private func syncFontPanel() {
+        guard workbook.supportsFonts else { return }
+        let f = grid.screenFont(workbook.font(sheet: sheetIndex, grid.active), bold: false)
+        NSFontManager.shared.setSelectedFont(f, isMultiple: false)
+    }
+
+    private func setFonts(_ actionName: String, _ change: @escaping (CellFont) -> CellFont) {
+        guard workbook.supportsFonts else { offerWorkbook(then: { [weak self] in self?.setFonts(actionName, change) }); return }
+        if grid.isEditing { grid.commitEditing() }
+        var cells: [CellAddress] = []
+        let s = grid.usedSelection
+        for r in s.rows { for c in s.cols { cells.append(CellAddress(row: r, col: c)) } }
+        if cells.isEmpty { cells = [grid.active] }
+        let sheet = sheetIndex
+        sheetDocument?.perform(actionName, sheet: sheet) { $0.setFonts(sheet: sheet, cells, change) }
+        syncFontPanel()
+    }
+
+    /// A CSV holds only text, so bold and fonts would be lost on save. Offer to keep the sheet as a workbook.
+    private func offerWorkbook(then action: (() -> Void)?) {
+        guard let window, let doc = sheetDocument else { return }
+        let alert = NSAlert()
+        alert.messageText = "Save as an Excel workbook to use fonts?"
+        alert.informativeText = "A CSV file holds only text, so bold, italics and fonts can't be saved in it. Saving a copy as an Excel workbook keeps them. The CSV file isn't changed."
+        alert.addButton(withTitle: "Save as Workbook…")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [UTType(FileTypes.xlsx) ?? .data]
+            let base = doc.fileURL?.deletingPathExtension().lastPathComponent ?? doc.displayName ?? "Untitled"
+            panel.nameFieldStringValue = base + ".xlsx"
+            panel.directoryURL = doc.fileURL?.deletingLastPathComponent()
+            panel.beginSheetModal(for: window) { result in
+                guard result == .OK, let url = panel.url else { return }
+                doc.save(to: url, ofType: FileTypes.xlsx, for: .saveAsOperation) { error in
+                    if let error { doc.presentError(error); return }
+                    action?()
+                }
+            }
+        }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        let fontKeys: [Selector: KeyPath<CellFont, Bool>] = [
+            #selector(toggleBold(_:)): \.bold, #selector(toggleItalic(_:)): \.italic,
+            #selector(toggleUnderline(_:)): \.underline, #selector(toggleStrikethrough(_:)): \.strike,
+        ]
+        if let action = item.action, let key = fontKeys[action] {
+            item.state = workbook.font(sheet: sheetIndex, grid.active)?[keyPath: key] == true ? .on : .off
+            return true
+        }
         switch item.action {
         case #selector(findNext(_:)), #selector(findPrevious(_:)): return !query.isEmpty
         case #selector(deleteRows(_:)), #selector(deleteColumns(_:)), #selector(sortAscending(_:)), #selector(sortDescending(_:)):

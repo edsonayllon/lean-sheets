@@ -64,6 +64,48 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
     private(set) var virtualRows = 200
     private(set) var virtualCols = 26
     var headerRow = false { didSet { if headerRow != oldValue { needsDisplay = true } } }
+
+    // MARK: Fonts
+
+    private var fontCache: [CellFont: NSFont] = [:]
+    private var fontCacheZoom: CGFloat = 0
+
+    /// The cell's font from the workbook (nil for CSV, which has none).
+    func cellFont(_ a: CellAddress) -> CellFont? { workbook.font(sheet: sheet, a) }
+
+    /// The screen font for a cell: the app's font, with the cell's weight, slant, typeface and size layered on.
+    /// Sizes scale from the workbook's default, so an 11 pt Calibri cell draws at the app's usual size.
+    func screenFont(_ f: CellFont?, bold header: Bool) -> NSFont {
+        guard var f else { return Theme.cellFont(zoom, bold: header) }
+        if header { f.bold = true }
+        if fontCacheZoom != zoom { fontCache = [:]; fontCacheZoom = zoom }
+        if let cached = fontCache[f] { return cached }
+        let base = workbook.defaultFont
+        let baseSize = base.size ?? 11
+        let size = 13 * zoom * CGFloat((f.size ?? baseSize) / baseSize)
+        var font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: f.bold ? .semibold : .regular)
+        let fm = NSFontManager.shared
+        if let name = f.name, name != base.name,
+           let custom = fm.font(withFamily: name, traits: f.bold ? .boldFontMask : [], weight: 5, size: size) {
+            font = custom
+        }
+        if f.italic { font = fm.convert(font, toHaveTrait: .italicFontMask) }
+        fontCache[f] = font
+        return font
+    }
+
+    /// Underline, strikethrough and colour for a cell's text.
+    func textAttributes(_ f: CellFont?) -> [NSAttributedString.Key: Any] {
+        guard let f else { return [:] }
+        var out: [NSAttributedString.Key: Any] = [:]
+        if f.underline { out[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        if f.strike { out[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        if let hex = f.color, hex.count == 8, let v = UInt32(hex, radix: 16), hex.uppercased() != "FF000000" {
+            out[.foregroundColor] = NSColor(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255,
+                                            blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+        }
+        return out
+    }
     var matches = Set<CellAddress>() { didSet { needsDisplay = true } }
     private(set) var hovered: CellAddress?
 
@@ -256,11 +298,17 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                 if let nl = text.firstIndex(where: { $0 == "\n" || $0 == "\r" }) { text = String(text[..<nl]) + " …" }
 
                 let color: NSColor = d.kind == .error ? Theme.errorText : Theme.text
-                let attrs: [NSAttributedString.Key: Any] = [.font: rowFont, .foregroundColor: color]
+                var attrs: [NSAttributedString.Key: Any] = [.font: rowFont, .foregroundColor: color]
+                if workbook.supportsFonts {
+                    let f = cellFont(a)
+                    attrs[.font] = screenFont(f, bold: headerRow && r == 0)
+                    if d.kind != .error { attrs.merge(textAttributes(f)) { _, new in new } }
+                }
                 let size = (text as NSString).size(withAttributes: attrs)
                 let x0 = columns.x(c), w = columns.width(c)
                 var cellRect = NSRect(x: x0, y: y, width: w, height: rowHeight)
-                let textY = y + (rowHeight - lineHeight) / 2
+                let drawn = attrs[.font] as? NSFont ?? rowFont
+                let textY = y + (rowHeight - (drawn === rowFont ? lineHeight : ceil(drawn.ascender - drawn.descender))) / 2
 
                 switch d.kind {
                 case .number:
@@ -608,7 +656,8 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         if mode != .cells { mode = .cells; extent = active; updateSelectionLayers(animated: false) }
         scrollToCell(active)
         let field = CellEditor(frame: .zero)
-        field.font = Theme.cellFont(zoom, bold: headerRow && active.row == 0)
+        field.font = workbook.supportsFonts ? screenFont(cellFont(active), bold: headerRow && active.row == 0)
+            : Theme.cellFont(zoom, bold: headerRow && active.row == 0)
         field.delegate = self
         field.stringValue = initial ?? workbook.input(sheet: sheet, active)
         field.zPosition = 20

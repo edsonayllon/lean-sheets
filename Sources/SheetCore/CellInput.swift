@@ -30,6 +30,32 @@ public enum CellInput {
         return .text(s)
     }
 
+    /// A CSV field that reads as a number though it isn't written as a plain one: "$1,200", "45%", "2026-11-27".
+    /// The field itself stays exactly as typed; this only lets it sum, sort and line up like a number.
+    public static func looseNumber(_ s: String) -> Double? {
+        let t = s.trimmingCharacters(in: .whitespaces)
+        if t.hasSuffix("%"), let n = parseNumber(String(t.dropLast())) { return n / 100 }
+        return parseNumber(t) ?? parseDate(t)
+    }
+
+    /// How a plain CSV number is shown: decimals get thousands separators ("1234567.5" as "1,234,567.5").
+    /// Whole numbers stay as typed, since they're as often years, IDs or ZIP codes as amounts.
+    public static func readable(_ s: String) -> String {
+        let t = s.trimmingCharacters(in: .whitespaces)
+        guard t == s, CSV.isPlainNumber(t), !t.contains("e"), !t.contains("E"),
+              let dot = t.firstIndex(of: ".") else { return s }
+        var sign = ""
+        var whole = t[..<dot]
+        if let f = whole.first, f == "-" || f == "+" { sign = String(f); whole = whole.dropFirst() }
+        guard whole.count > 3, !whole.hasPrefix("0") else { return s }
+        var out = ""
+        for (i, ch) in whole.enumerated() {
+            if i > 0 && (whole.count - i) % 3 == 0 { out.append(",") }
+            out.append(ch)
+        }
+        return sign + out + t[dot...]
+    }
+
     /// "1,234.5", "$12", "-3", "(4)" style numbers.
     public static func parseNumber(_ s: String) -> Double? {
         var t = s.trimmingCharacters(in: .whitespaces)

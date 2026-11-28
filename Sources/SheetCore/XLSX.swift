@@ -12,6 +12,14 @@ struct XLSXPackage: Equatable {
     /// The raw <xf .../> of each cell style, for deriving new ones.
     var styleXfs: [String] = []
     var customFormats: [Int: String] = [:]
+    /// Each <font> in styles.xml, and the fontId of each cell style.
+    var fonts: [CellFont] = []
+    var styleFonts: [Int] = []
+
+    func font(style: Int?) -> CellFont? {
+        let id = style.flatMap { $0 >= 0 && $0 < styleFonts.count ? styleFonts[$0] : nil } ?? 0
+        return id < fonts.count ? fonts[id] : nil
+    }
 
     func formatCode(style: Int) -> String? {
         guard style >= 0, style < styleFormats.count else { return nil }
@@ -153,8 +161,15 @@ enum XLSXReader {
     static func readStyles(_ xml: [UInt8], into package: inout XLSXPackage) {
         var scanner = XMLScanner(xml)
         var inCellXfs = false
+        var inFonts = false
         while let tag = scanner.nextTag() {
             switch tag.localName {
+            case "fonts":
+                inFonts = !tag.isEnd && !tag.selfClosing
+            case "font" where inFonts && !tag.isEnd:
+                var end = tag.end
+                if !tag.selfClosing { _ = scanner.skipElement(tag.name); end = scanner.pos }
+                package.fonts.append(CellFont.parse(String(decoding: xml[tag.start..<end], as: UTF8.self)))
             case "numFmt" where !tag.isEnd:
                 if let id = tag.attr("numFmtId").flatMap(Int.init), let code = tag.attr("formatCode") {
                     package.customFormats[id] = code
@@ -163,6 +178,7 @@ enum XLSXReader {
                 inCellXfs = !tag.isEnd && !tag.selfClosing
             case "xf" where inCellXfs && !tag.isEnd:
                 package.styleFormats.append(tag.attr("numFmtId").flatMap(Int.init) ?? 0)
+                package.styleFonts.append(tag.attr("fontId").flatMap(Int.init) ?? 0)
                 var end = tag.end
                 if !tag.selfClosing { end = scanner.skipElement(tag.name); end = scanner.pos }
                 package.styleXfs.append(String(decoding: xml[tag.start..<end], as: UTF8.self))
@@ -372,6 +388,7 @@ enum XLSXWriter {
                 let plain = book.format != .xlsx
                 sheet.rows = book.sheets[i].rows.map { row in row.map { plain ? richInput(fromPlain: $0) : $0 } }
                 sheet.columnWidths = book.sheets[i].columnWidths
+                sheet.fontEdits = book.sheets[i].fontEdits
                 template.sheets[i] = sheet
             }
             template.columnsEdited = Set(book.sheets.indices)
@@ -390,7 +407,7 @@ enum XLSXWriter {
             replace(&entries, state.path, Data(xml.utf8))
         }
 
-        if let stylesPath = package.stylesPath, !styles.added.isEmpty, let data = package.entry(stylesPath) {
+        if let stylesPath = package.stylesPath, !styles.added.isEmpty || !styles.addedFonts.isEmpty, let data = package.entry(stylesPath) {
             replace(&entries, stylesPath, Data(styles.patch(String(decoding: data, as: UTF8.self)).utf8))
         }
 
@@ -436,6 +453,7 @@ enum XLSXWriter {
             for (c, v) in row.enumerated() where !v.isEmpty { byRow[r, default: []].insert(c) }
         }
         for a in state.cells.keys { byRow[a.row, default: []].insert(a.col) }
+        for a in sheet.fontEdits.keys { byRow[a.row, default: []].insert(a.col) }
         for r in state.rowAttrs.keys where byRow[r] == nil { byRow[r] = [] }
 
         var out = ""
@@ -476,12 +494,16 @@ enum XLSXWriter {
         let ref = a.description
         // An unchanged formula whose result moved (a cell it reads was edited) is rewritten with the new result.
         let staleResult = input.hasPrefix("=") && meta.map { book.value(sheet: index, a) != $0.originalValue && !(book.value(sheet: index, a) == .error("#NAME?")) } == true
-        if let m = meta, input == m.originalInput, !m.shared, !staleResult {
+        let fontEdit = book.sheets[index].fontEdits[a]
+        let fileFont = book.package?.font(style: meta?.style)
+        let fontChanged = fontEdit.map { f in !(fileFont.map { f.looksLike($0) } ?? false) } ?? false
+        if let m = meta, input == m.originalInput, !m.shared, !staleResult, !fontChanged {
             let attrs = m.attrs.map { " \($0.name)=\"\(XMLScanner.escape($0.value, attribute: true))\"" }.joined()
             return m.inner.isEmpty ? "<\(ns)c r=\"\(ref)\"\(attrs)/>" : "<\(ns)c r=\"\(ref)\"\(attrs)>\(m.inner)</\(ns)c>"
         }
 
         var style = meta?.style
+        if fontChanged, let f = fontEdit { style = styles.style(base: style, font: f) }
         func open(_ type: String? = nil) -> String {
             "<\(ns)c r=\"\(ref)\"" + (style.map { " s=\"\($0)\"" } ?? "") + (type.map { " t=\"\($0)\"" } ?? "") + ">"
         }
@@ -649,14 +671,56 @@ enum XLSXWriter {
         var package: XLSXPackage
         var added: [String] = []
         var cache: [String: Int] = [:]
+        /// New <font> elements: the font and the one it was based on.
+        var addedFonts: [(font: CellFont, base: CellFont)] = []
+        var fontCache: [CellFont: Int] = [:]
+
+        /// The raw <xf> of a style, including ones added during this save.
+        func xf(_ style: Int?) -> String {
+            let i = style ?? 0
+            if i >= package.styleXfs.count, i - package.styleXfs.count < added.count { return added[i - package.styleXfs.count] }
+            return package.styleXfs[min(max(0, i), package.styleXfs.count - 1)]
+        }
 
         func formatOf(_ style: Int?) -> Int { style.flatMap { $0 < package.styleFormats.count ? package.styleFormats[$0] : nil } ?? 0 }
+
+        /// A style like `base` but with font `font`, adding the font to <fonts> unless an identical one exists.
+        mutating func style(base: Int?, font: CellFont) -> Int? {
+            guard !package.styleXfs.isEmpty else { return base }
+            let fontId: Int
+            if let i = package.fonts.firstIndex(where: { $0.looksLike(font) }) {
+                fontId = i
+            } else if let i = fontCache[font] {
+                fontId = i
+            } else {
+                fontId = package.fonts.count + addedFonts.count
+                addedFonts.append((font, package.font(style: base) ?? CellFont()))
+                fontCache[font] = fontId
+            }
+            let key = "\(base ?? 0):font\(fontId)"
+            if let s = cache[key] { return s }
+            var x = xf(base)
+            if x.range(of: #"fontId="\d+""#, options: .regularExpression) != nil {
+                x = x.replacingOccurrences(of: #"fontId="\d+""#, with: "fontId=\"\(fontId)\"", options: .regularExpression)
+            } else {
+                x = x.replacingOccurrences(of: #"<([\w]+:)?xf\b"#, with: "$0 fontId=\"\(fontId)\"", options: .regularExpression)
+            }
+            if x.contains("applyFont=") {
+                x = x.replacingOccurrences(of: #"applyFont="[^"]*""#, with: "applyFont=\"1\"", options: .regularExpression)
+            } else {
+                x = x.replacingOccurrences(of: #"<([\w]+:)?xf\b"#, with: "$0 applyFont=\"1\"", options: .regularExpression)
+            }
+            let index = package.styleXfs.count + added.count
+            added.append(x)
+            cache[key] = index
+            return index
+        }
 
         mutating func style(base: Int?, numFmt: Int) -> Int? {
             guard !package.styleXfs.isEmpty else { return base }
             let key = "\(base ?? 0):\(numFmt)"
             if let s = cache[key] { return s }
-            var xf = package.styleXfs[min(base ?? 0, package.styleXfs.count - 1)]
+            var xf = self.xf(base)
             if xf.range(of: #"numFmtId="\d+""#, options: .regularExpression) != nil {
                 xf = xf.replacingOccurrences(of: #"numFmtId="\d+""#, with: "numFmtId=\"\(numFmt)\"", options: .regularExpression)
             } else {
@@ -672,8 +736,17 @@ enum XLSXWriter {
         }
 
         func patch(_ styles: String) -> String {
-            guard let close = styles.range(of: #"</([\w]+:)?cellXfs>"#, options: .regularExpression) else { return styles }
             var out = styles
+            if !addedFonts.isEmpty, let close = out.range(of: #"</([\w]+:)?fonts>"#, options: .regularExpression) {
+                let p = String(out[close].dropFirst(2).dropLast("fonts>".count))
+                out.insert(contentsOf: addedFonts.map { $0.font.xml(base: $0.base, prefix: p) }.joined(), at: close.lowerBound)
+                let total = package.fonts.count + addedFonts.count
+                if let open = out.range(of: #"<([\w]+:)?fonts count="\d+""#, options: .regularExpression) {
+                    let head = String(out[open]).replacingOccurrences(of: #"count="\d+""#, with: "count=\"\(total)\"", options: .regularExpression)
+                    out.replaceSubrange(open, with: head)
+                }
+            }
+            guard !added.isEmpty, let close = out.range(of: #"</([\w]+:)?cellXfs>"#, options: .regularExpression) else { return out }
             out.insert(contentsOf: added.joined(), at: close.lowerBound)
             let total = package.styleXfs.count + added.count
             if let open = out.range(of: #"<([\w]+:)?cellXfs count="\d+""#, options: .regularExpression) {
