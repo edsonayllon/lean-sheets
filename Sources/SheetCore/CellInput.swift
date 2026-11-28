@@ -53,7 +53,7 @@ public enum CellInput {
             if i > 0 && (whole.count - i) % 3 == 0 { out.append(",") }
             out.append(ch)
         }
-        return sign + out + t[dot...]
+        return sign + out + String(t[dot...])
     }
 
     /// "1,234.5", "$12", "-3", "(4)" style numbers.
