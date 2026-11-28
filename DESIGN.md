@@ -112,12 +112,14 @@ It's defined in `Sources/LeanSheets/Theme.swift`.
 
 ## The icon
 
-The icon (drawn by `scripts/make-icon.swift`) is one simple shape, like the icons of the apps it sits beside: a
-sheet (a narrow row-number column, two wide columns and five rows) filled with living water almost to the brim.
+The icon (drawn by `scripts/make-icon.swift`) is one bold glyph with room around it, so it reads at any size: nine
+spreadsheet cells on a warm tile, with a narrow row-number column and two wide columns.
 
-- **Full:** the sheet is filled to the brim, edge to edge, with only a sliver of the warm sheet showing above.
-- **Alive:** the water's surface is a wave, so the sheet is moving.
-- **Light:** two colours (the warm sheet and the water) and a white grid, readable down to the smallest size.
+- **It says what the app is.** Wide cells and a row-number column are a spreadsheet, and the blue cells (the left
+  column and the bottom row) make an L, for Lean.
+- **Full:** every cell is filled. The four cells the L holds are the colour of bread.
+- **Alive:** the L is the colour of living water.
+- **Light:** two colours on a quiet ground, and nothing else.
 
 ## Checking a change against the principles
 
