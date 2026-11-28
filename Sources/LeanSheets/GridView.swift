@@ -38,7 +38,7 @@ protocol GridViewDelegate: AnyObject {
     func gridSelectionDidChange(_ grid: GridView)
     func grid(_ grid: GridView, commit changes: [CellAddress: String], actionName: String)
     /// Paste and Fill: copies put in cells, some of them array formulas (by the cell each lands in).
-    func grid(_ grid: GridView, paste changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], actionName: String)
+    func grid(_ grid: GridView, paste changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], cut: Bool, actionName: String)
     /// Cut cells pasted in the same workbook: move them, and the formulas that point at them.
     func grid(_ grid: GridView, moveCells cells: [[String]], arrays: [Workbook.ArrayCopy], from block: CellRange, sheet: Int, to: CellAddress)
     func grid(_ grid: GridView, editingTextDidChange text: String?)
@@ -786,7 +786,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         pb.clearContents()
         pb.setString(shown.joined(separator: "\n"), forType: .string)
         let payload: [String: Any] = ["row": s.start.row, "col": s.start.col, "cells": copied.cells,
-                                      "arrays": copied.arrays.map(\.list), "cut": cut,
+                                      "arrays": copied.arrays.map(\.plist), "cut": cut,
                                       "doc": workbook.identifier, "sheet": sheet, "edits": workbook.editCount]
         if let data = try? JSONSerialization.data(withJSONObject: payload) { pb.setData(data, forType: GridView.cellsType) }
         return payload
@@ -815,7 +815,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let cells = obj["cells"] as? [[String]], let r = obj["row"] as? Int, let c = obj["col"] as? Int {
             block = cells
-            copies = (obj["arrays"] as? [[Int]] ?? []).compactMap { Workbook.ArrayCopy(list: $0) }
+            copies = (obj["arrays"] as? [Any] ?? []).compactMap { Workbook.ArrayCopy(plist: $0) }
             // The mark on a formula that spills means something only in the workbook it came from.
             if obj["doc"] as? String != workbook.identifier { for i in copies.indices { copies[i].spill = nil } }
             origin = CellAddress(row: r, col: c)
@@ -832,7 +832,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                 let landed = workbook.copiedCells(sheet: sheet, CellRange(to, CellAddress(row: to.row + cells.count - 1, col: to.col + width - 1)))
                 var payload = obj
                 payload["cells"] = landed.cells
-                payload["arrays"] = landed.arrays.map(\.list)
+                payload["arrays"] = landed.arrays.map(\.plist)
                 payload["cut"] = false
                 payload["row"] = to.row
                 payload["col"] = to.col
@@ -880,7 +880,8 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                 }
             }
         }
-        delegate?.grid(self, paste: changes, arrays: arrays, actionName: "Paste")
+        // A cut that couldn't be moved keeps the results its array formulas showed; a copy is worked out.
+        delegate?.grid(self, paste: changes, arrays: arrays, cut: cutBlock != nil, actionName: "Paste")
         select(s.start, animated: false, scroll: false)
         select(CellAddress(row: s.start.row + rows - 1, col: s.start.col + cols - 1), extend: true, animated: true, scroll: false)
     }
@@ -911,7 +912,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                 copy(CellAddress(row: r, col: s.start.col), to: ((s.start.col + 1)...s.end.col).map { CellAddress(row: r, col: $0) })
             }
         }
-        if !changes.isEmpty { delegate?.grid(self, paste: changes, arrays: arrays, actionName: down ? "Fill Down" : "Fill Right") }
+        if !changes.isEmpty { delegate?.grid(self, paste: changes, arrays: arrays, cut: false, actionName: down ? "Fill Down" : "Fill Right") }
     }
 
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {

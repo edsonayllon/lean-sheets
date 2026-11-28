@@ -158,12 +158,12 @@ final class SheetDocument: NSDocument {
 
     /// Paste and Fill. Where array formulas come or go, more changes than what's typed in the cells, so undo
     /// restores the workbook as it was.
-    func paste(_ changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], sheet: Int, actionName: String) {
+    func paste(_ changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], cut: Bool, sheet: Int, actionName: String) {
         guard !arrays.isEmpty || workbook.coversArrayFormulas(sheet: sheet, changes.keys) else {
             setInputs(changes, sheet: sheet, actionName: actionName)
             return
         }
-        perform(actionName, sheet: sheet) { $0.paste(sheet: sheet, changes, arrays: arrays) }
+        perform(actionName, sheet: sheet) { $0.paste(sheet: sheet, changes, arrays: arrays, cut: cut) }
     }
 
     /// A change to the sheet's shape (insert, delete, sort, widths). Undo restores the whole workbook as it was.

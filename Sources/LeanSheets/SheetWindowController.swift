@@ -142,8 +142,8 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         sheetDocument?.setInputs(changes, sheet: sheetIndex, actionName: actionName)
     }
 
-    func grid(_ grid: GridView, paste changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], actionName: String) {
-        sheetDocument?.paste(changes, arrays: arrays, sheet: sheetIndex, actionName: actionName)
+    func grid(_ grid: GridView, paste changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], cut: Bool, actionName: String) {
+        sheetDocument?.paste(changes, arrays: arrays, cut: cut, sheet: sheetIndex, actionName: actionName)
     }
 
     func grid(_ grid: GridView, moveCells cells: [[String]], arrays: [Workbook.ArrayCopy], from block: CellRange, sheet: Int, to: CellAddress) {

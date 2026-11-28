@@ -516,20 +516,54 @@ public final class Workbook: FormulaHost {
         public var rows: Int, cols: Int
         /// Excel's mark on a formula that spills. The number means something only in the workbook it's from.
         public var spill: Int?
-        /// Whether it shows the file's results, not ones worked out here. A move takes those along; a copy
-        /// is always worked out.
-        public var kept: Bool
+        /// For an array formula that shows the file's results, not ones worked out here: those results, for
+        /// each cell of the range it brings. They go where a cut goes; a copy is always worked out.
+        public var results: [[CellValue]]?
 
-        public init(row: Int, col: Int, rows: Int = 0, cols: Int = 0, spill: Int? = nil, kept: Bool = false) {
-            (self.row, self.col, self.rows, self.cols, self.spill, self.kept) = (row, col, rows, cols, spill, kept)
+        public init(row: Int, col: Int, rows: Int = 0, cols: Int = 0, spill: Int? = nil, results: [[CellValue]]? = nil) {
+            (self.row, self.col, self.rows, self.cols, self.spill, self.results) = (row, col, rows, cols, spill, results)
         }
 
-        /// As plain numbers, for the pasteboard.
-        public var list: [Int] { [row, col, rows, cols, spill ?? 0, kept ? 1 : 0] }
+        /// As numbers and text only, for the pasteboard (which holds it as JSON).
+        public var plist: [String: Any] {
+            var out: [String: Any] = ["at": [row, col], "reach": [rows, cols], "spill": spill ?? 0]
+            if let results { out["results"] = results.map { $0.map(ArrayCopy.encode) } }
+            return out
+        }
 
-        public init?(list: [Int]) {
-            guard list.count == 6, list.allSatisfy({ $0 >= 0 }) else { return nil }
-            self.init(row: list[0], col: list[1], rows: list[2], cols: list[3], spill: list[4] > 0 ? list[4] : nil, kept: list[5] > 0)
+        public init?(plist: Any) {
+            guard let d = plist as? [String: Any], let at = d["at"] as? [Int], let reach = d["reach"] as? [Int],
+                  at.count == 2, reach.count == 2, (at + reach).allSatisfy({ $0 >= 0 }) else { return nil }
+            var results: [[CellValue]]?
+            if let coded = d["results"] {
+                guard let grid = coded as? [[[String]]], grid.count == reach[0] + 1,
+                      grid.allSatisfy({ $0.count == reach[1] + 1 }) else { return nil }
+                results = grid.map { $0.map(ArrayCopy.decode) }
+            }
+            let spill = d["spill"] as? Int ?? 0
+            self.init(row: at[0], col: at[1], rows: reach[0], cols: reach[1], spill: spill > 0 ? spill : nil, results: results)
+        }
+
+        /// A number goes as text, because JSON has no way to write one that isn't finite.
+        static func encode(_ v: CellValue) -> [String] {
+            switch v {
+            case .empty: return ["", ""]
+            case .number(let n): return ["n", String(n)]
+            case .text(let s): return ["t", s]
+            case .bool(let b): return ["b", b ? "1" : "0"]
+            case .error(let e): return ["e", e]
+            }
+        }
+
+        static func decode(_ coded: [String]) -> CellValue {
+            guard coded.count == 2 else { return .empty }
+            switch coded[0] {
+            case "n": return Double(coded[1]).map(CellValue.number) ?? .empty
+            case "t": return .text(coded[1])
+            case "b": return .bool(coded[1] == "1")
+            case "e": return .error(coded[1])
+            default: return .empty
+            }
         }
     }
 
@@ -546,42 +580,54 @@ public final class Workbook: FormulaHost {
                 guard let meta = metas[a], let e = meta.arrayExtent, input.hasPrefix("=") else { continue }
                 // Its range goes along when all of it was copied and all of it is still the array's.
                 let whole = range.contains(CellAddress(row: r + e.row, col: c + e.col)) && arrayReach(sheet: s, a) == e
+                let reach = whole ? e : CellAddress(row: 0, col: 0)
                 // A formula copied without its range shows one result here, so it isn't left to spill in Excel.
                 // Nor is one that was edited: it's saved without the mark where it is, too.
                 let spill = whole && input == meta.originalInput ? meta.attrs.first { $0.name == "cm" }.flatMap { Int($0.value) } : nil
-                arrays.append(ArrayCopy(row: r - range.start.row, col: c - range.start.col, rows: whole ? e.row : 0,
-                                        cols: whole ? e.col : 0, spill: spill, kept: !Workbook.worksOut(meta, input: input)))
+                let results: [[CellValue]]? = Workbook.worksOut(meta, input: input) ? nil : (0...reach.row).map { dr in
+                    (0...reach.col).map { dc in value(sheet: s, CellAddress(row: r + dr, col: c + dc)) }
+                }
+                arrays.append(ArrayCopy(row: r - range.start.row, col: c - range.start.col, rows: reach.row, cols: reach.col,
+                                        spill: spill, results: results))
             }
         }
         return (cells, arrays)
     }
 
     /// Makes the formula that a paste or a move has just put at `a` an array formula, with the other cells of
-    /// its range if `copy` has them. `results` gives the file's results for a range that keeps them (a move);
-    /// without it the array is worked out here.
-    private static func land(_ copy: ArrayCopy, at a: CellAddress, in sheet: inout Sheet, results: ((CellAddress) -> CellValue)? = nil) {
+    /// its range if `copy` has them. With `keepingResults`, one that showed the file's results goes on showing
+    /// them (a cut); otherwise it's worked out here (a copy, whose references have moved).
+    private static func land(_ copy: ArrayCopy, at a: CellAddress, in sheet: inout Sheet, keepingResults: Bool) {
         guard sheet.xlsx != nil, sheet.input(a).hasPrefix("=") else { return }
         var others = otherCells(of: a, reaching: CellAddress(row: copy.rows, col: copy.cols))
         var spill = copy.spill
+        let results = keepingResults ? copy.results : nil
+        func result(_ place: CellAddress) -> CellValue {
+            guard let results, place.row < results.count, place.col < results[place.row].count else { return .empty }
+            return results[place.row][place.col]
+        }
         // An empty cell reads as empty, so it could never show a result worked out for it. A range with one
         // lands as its formula alone, with the other results as plain values, which is what the file then says.
         if results == nil, others.contains(where: { sheet.input($0.at).isEmpty }) { (others, spill) = ([], nil) }
-        var cell = XLSXCell.arriving(over: sheet.xlsx?.cells[a], input: sheet.input(a), value: results?(a) ?? .empty)
+        var cell = XLSXCell.arriving(over: sheet.xlsx?.cells[a], input: sheet.input(a), value: result(CellAddress(row: 0, col: 0)))
         if let spill { cell.attrs = [XMLAttribute(name: "cm", value: String(spill))] }
         cell.arrayExtent = others.isEmpty ? CellAddress(row: 0, col: 0) : CellAddress(row: copy.rows, col: copy.cols)
         cell.arrayLive = results == nil
         sheet.xlsx?.cells[a] = cell
         for (m, place) in others {
-            var other = XLSXCell.arriving(over: sheet.xlsx?.cells[m], input: sheet.input(m), value: results?(m) ?? .empty)
+            var other = XLSXCell.arriving(over: sheet.xlsx?.cells[m], input: sheet.input(m), value: result(place))
             other.arrayMember = place
             sheet.xlsx?.cells[m] = other
         }
     }
 
     /// Paste and Fill: puts copies in cells. A copied array formula is an array formula where it lands, worked
-    /// out there (the file's result belonged to the original). An array formula that was in a cell the paste
-    /// covers is replaced with the rest, and the cells of its range that are left keep the results they show.
-    public func paste(sheet s: Int, _ changes: [CellAddress: String], arrays: [CellAddress: ArrayCopy] = [:]) {
+    /// out there (the file's result belonged to the original). Cells that were cut and can't be moved (the
+    /// workbook changed since, or it's another one) are pasted with `cut`: nothing about their formulas has
+    /// changed, so an array formula that showed the file's results goes on showing them. An array formula that
+    /// was in a cell the paste covers is replaced with the rest, and the cells of its range that are left keep
+    /// the results they show.
+    public func paste(sheet s: Int, _ changes: [CellAddress: String], arrays: [CellAddress: ArrayCopy] = [:], cut: Bool = false) {
         var sheet = sheets[s]
         // A new workbook has nothing from a file to keep its cells in until an array formula needs it.
         if sheet.xlsx == nil, rich, !arrays.isEmpty { sheet.xlsx = XLSXSheetState(path: "", ns: "", prefix: "", suffix: "") }
@@ -592,7 +638,8 @@ public final class Workbook: FormulaHost {
             // The paste left part of its range out.
             let others = Workbook.otherCells(of: a, reaching: CellAddress(row: copy.rows, col: copy.cols))
             if !others.allSatisfy({ changes[$0.at] != nil }) { (copy.rows, copy.cols, copy.spill) = (0, 0, nil) }
-            Workbook.land(copy, at: a, in: &sheet)
+            if copy.rows == 0, copy.cols == 0, let first = copy.results?.first?.first { copy.results = [[first]] }
+            Workbook.land(copy, at: a, in: &sheet, keepingResults: cut)
         }
         sheets[s] = sheet
     }
@@ -1135,16 +1182,11 @@ public final class Workbook: FormulaHost {
         }
         Workbook.clearArrays(at: landing, in: &all[onto])
         // Array formulas among the cut cells are array formulas where they land. Clearing the cut cells ended
-        // them there, so which they were comes from `arrays`. One that keeps the file's results takes them
-        // along: those are still on the cells it was cut from.
-        let source = sheets[from].xlsx?.cells
+        // them there, so which they were, and the file's results for those that keep them, come from `arrays`.
         for copy in arrays {
             let a = CellAddress(row: block.start.row + copy.row, col: block.start.col + copy.col)
             guard block.contains(a) else { continue }
-            let results: ((CellAddress) -> CellValue)? = copy.kept ? { landed in
-                source?[CellAddress(row: landed.row - move.rows, col: landed.col - move.cols)]?.originalValue ?? .empty
-            } : nil
-            Workbook.land(copy, at: CellAddress(row: a.row + move.rows, col: a.col + move.cols), in: &all[onto], results: results)
+            Workbook.land(copy, at: CellAddress(row: a.row + move.rows, col: a.col + move.cols), in: &all[onto], keepingResults: true)
         }
         sheets = all
     }

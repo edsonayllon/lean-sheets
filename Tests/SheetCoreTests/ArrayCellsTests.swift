@@ -367,12 +367,59 @@ final class ArrayCellsTests: XCTestCase {
         XCTAssertEqual(csv.value(sheet: 0, a("A5")), .number(6))
     }
 
-    func testCopiedArrayFormulasGoToThePasteboardAsNumbers() {
-        let copy = Workbook.ArrayCopy(row: 1, col: 2, rows: 3, cols: 0, spill: 1)
-        XCTAssertEqual(Workbook.ArrayCopy(list: copy.list), copy)
-        XCTAssertEqual(Workbook.ArrayCopy(list: Workbook.ArrayCopy(row: 0, col: 0).list)?.spill, nil)
-        XCTAssertNil(Workbook.ArrayCopy(list: [0, 0, 0]))
-        XCTAssertNil(Workbook.ArrayCopy(list: [0, -1, 0, 0, 0]))
+    func testCopiedArrayFormulasSurviveThePasteboard() throws {
+        // The pasteboard holds them as JSON. 0.1 + 0.2 must come back as exactly that, and JSON can't write a
+        // number that isn't finite.
+        let results: [[CellValue]] = [[.number(0.1 + 0.2), .text("a \"b\"\n"), .bool(true)],
+                                      [.error("#N/A"), .empty, .number(-.infinity)]]
+        for copy in [Workbook.ArrayCopy(row: 1, col: 2, rows: 1, cols: 2, spill: 1, results: results),
+                     Workbook.ArrayCopy(row: 0, col: 0), Workbook.ArrayCopy(row: 3, col: 0, results: [[.text("")]])] {
+            let data = try JSONSerialization.data(withJSONObject: ["arrays": [copy.plist]])
+            let back = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let list = try XCTUnwrap(back?["arrays"] as? [Any])
+            XCTAssertEqual(Workbook.ArrayCopy(plist: list[0]), copy)
+        }
+        XCTAssertEqual(Workbook.ArrayCopy.decode(Workbook.ArrayCopy.encode(.number(.nan))).number?.isNaN, true)
+        XCTAssertNil(Workbook.ArrayCopy(plist: [0, 0, 0]))
+        XCTAssertNil(Workbook.ArrayCopy(plist: ["at": [0, -1], "reach": [0, 0]]))
+        XCTAssertNil(Workbook.ArrayCopy(plist: ["at": [0, 0], "reach": [1, 0], "results": [[["n", "1"]]]]))  // one row short
+    }
+
+    // MARK: A cut that can't be moved
+
+    func testACutPastedLaterOrElsewhereKeepsTheResultsItShowed() throws {
+        // FILTER isn't worked out here, so the range shows the file's 4 and 6. Cut, then pasted after another
+        // change or into another window, nothing about the formula has changed: it still shows them.
+        let spill = "<row r=\"5\"><c r=\"C5\" cm=\"1\"><f t=\"array\" ref=\"C5:C6\">_xlfn._xlws.FILTER(A1:A3,B1:B3&gt;3)</f><v>4</v></c></row>"
+            + "<row r=\"6\"><c r=\"C6\"><v>6</v></c></row>"
+        func pasteCut(into other: Workbook?, sameWorkbook: Bool) throws -> Workbook {
+            let w = try book(spill)
+            let cut = w.copiedCells(sheet: 1, r("C5:C6"))
+            XCTAssertEqual(cut.arrays, [Workbook.ArrayCopy(row: 0, col: 0, rows: 1, cols: 0, spill: 1, results: [[.number(4)], [.number(6)]])])
+            w.setInputs(sheet: 1, [a("C5"): "", a("C6"): ""])
+            w.setInput(sheet: 1, a("H1"), "something else")  // the cut can't be moved any more
+            var arrays = cut.arrays[0]
+            if !sameWorkbook { arrays.spill = nil }
+            let target = other ?? w
+            target.paste(sheet: 1, [a("F8"): Workbook.movedInput(cut.cells[0][0], block: r("C5:C6"), rows: 3, cols: 3), a("F9"): cut.cells[1][0]],
+                         arrays: [a("F8"): arrays], cut: true)
+            return target
+        }
+        let same = try pasteCut(into: nil, sameWorkbook: true)
+        XCTAssertEqual(values(same, "F8:F9"), numbers(4, 6))
+        XCTAssertTrue(try sheet2(same).contains("<c r=\"F8\" cm=\"1\"><f t=\"array\" ref=\"F8:F9\">_xlfn._xlws.FILTER(A1:A3,B1:B3&gt;3)</f><v>4</v></c>"))
+        XCTAssertEqual(values(try reopened(same), "F8:F9"), numbers(4, 6))
+
+        let other = try pasteCut(into: try book(""), sameWorkbook: false)
+        XCTAssertEqual(values(other, "F8:F9"), numbers(4, 6))
+        XCTAssertTrue(try sheet2(other).contains("<c r=\"F8\"><f t=\"array\" ref=\"F8:F9\">"))
+        XCTAssertEqual(values(try reopened(other), "F8:F9"), numbers(4, 6))
+
+        // A copy is another formula, so it's worked out, and this one can't be.
+        let w = try book(spill)
+        copyPaste(w, "C5:C6", to: "F8")
+        XCTAssertEqual(w.value(sheet: 1, a("F8")), .error("#NAME?"))
+        XCTAssertEqual(values(w, "C5:C6"), numbers(4, 6))
     }
 
     // MARK: An array formula that was edited
