@@ -71,7 +71,7 @@ public enum NumberFormat {
 
         if isDate(section) {
             // Excel shows #### for a number outside its date range (before day 0 or after 9999-12-31).
-            guard value >= 0, value < maxSerial else { return "########" }
+            guard value >= 0, value < maxSerial(date1904: date1904) else { return "########" }
             return formatDate(value, section, date1904: date1904)
         }
         let text = formatNumber(value, section)
@@ -179,6 +179,9 @@ public enum NumberFormat {
     /// Converts a serial day number to its parts (1900 date system unless `date1904`).
     /// One past the last date serial Excel can show (9999-12-31 is 2958465).
     public static let maxSerial: Double = 2_958_466
+
+    /// The same limit in the workbook's date system (1904 serials count from four years later).
+    public static func maxSerial(date1904: Bool) -> Double { date1904 ? maxSerial - 1462 : maxSerial }
 
     public static func dateParts(_ serial: Double, date1904: Bool = false) -> (year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int, weekday: Int) {
         // Callers check the range first; this only keeps a stray value from trapping in the Int conversion.

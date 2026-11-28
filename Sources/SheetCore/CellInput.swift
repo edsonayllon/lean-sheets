@@ -99,7 +99,7 @@ public enum CellInput {
 
     /// How a date serial is shown for editing.
     public static func dateInput(_ serial: Double, date1904: Bool) -> String {
-        guard serial >= 0, serial < NumberFormat.maxSerial else { return NumberFormat.general(serial) }
+        guard serial >= 0, serial < NumberFormat.maxSerial(date1904: date1904) else { return NumberFormat.general(serial) }
         let p = NumberFormat.dateParts(serial, date1904: date1904)
         func pad(_ v: Int) -> String { v < 10 ? "0\(v)" : "\(v)" }
         var s = "\(p.year)-\(pad(p.month))-\(pad(p.day))"

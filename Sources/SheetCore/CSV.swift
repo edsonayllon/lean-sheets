@@ -32,7 +32,6 @@ public struct CSVFormat: Equatable {
 }
 
 public enum CSV {
-    /// Reads delimited text. `delimiter` forces one (for .tsv); otherwise it's detected from the first lines.
     /// Cells for text pasted from another app. Only tabs split columns, as in other spreadsheets, so a
     /// value such as "Smith, John" or "1,234.56" stays in one cell.
     public static func pastedBlock(_ text: String) -> [[String]] {
@@ -40,6 +39,7 @@ public enum CSV {
         return rows.isEmpty ? [[text]] : rows
     }
 
+    /// Reads delimited text. `delimiter` forces one (for .tsv); otherwise it's detected from the first lines.
     public static func parse(_ data: Data, delimiter forced: UInt8? = nil) -> (rows: [[String]], format: CSVFormat) {
         let r = parseKeepingText(data, delimiter: forced)
         return (r.rows, r.format)

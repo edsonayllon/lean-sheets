@@ -317,11 +317,15 @@ enum XLSXReader {
 
                 var input: String
                 var shared = false
-                var array = false
+                var arrayExtent: CellAddress?
                 if var body = formula {
                     let fType = formulaAttrs.first { $0.name == "t" }?.value
                     let si = formulaAttrs.first { $0.name == "si" }?.value
-                    array = fType == "array"
+                    if fType == "array" {
+                        let parts = (formulaAttrs.first { $0.name == "ref" }?.value ?? "").split(separator: ":")
+                        let end = parts.last.flatMap { CellAddress($0) } ?? address
+                        arrayExtent = CellAddress(row: max(0, end.row - address.row), col: max(0, end.col - address.col))
+                    }
                     if fType == "shared" {
                         shared = true
                         if let si {
@@ -352,7 +356,7 @@ enum XLSXReader {
                     originalInput: input,
                     originalValue: value,
                     shared: shared,
-                    array: array
+                    arrayExtent: arrayExtent
                 )
                 if !input.isEmpty {
                     inputs.append((address, input))
@@ -500,7 +504,8 @@ enum XLSXWriter {
         let fontEdit = book.sheets[index].fontEdits[a]
         let fileFont = book.package?.font(style: meta?.style)
         let fontChanged = fontEdit.map { f in !(fileFont.map { f.looksLike($0) } ?? false) } ?? false
-        if let m = meta, input == m.originalInput, !m.shared, !staleResult, !fontChanged {
+        // Array formulas are always written fresh, so their ref follows the cell when rows or columns move.
+        if let m = meta, input == m.originalInput, !m.shared, !m.array, !staleResult, !fontChanged {
             let attrs = m.attrs.map { " \($0.name)=\"\(XMLScanner.escape($0.value, attribute: true))\"" }.joined()
             return m.inner.isEmpty ? "<\(ns)c r=\"\(ref)\"\(attrs)/>" : "<\(ns)c r=\"\(ref)\"\(attrs)>\(m.inner)</\(ns)c>"
         }
@@ -535,7 +540,12 @@ enum XLSXWriter {
             let space = t != t.trimmingCharacters(in: .whitespacesAndNewlines) ? " xml:space=\"preserve\"" : ""
             return open("inlineStr") + "<\(ns)is><\(ns)t\(space)>\(XMLScanner.escape(t))</\(ns)t></\(ns)is>" + close
         case .formula(let body):
-            let f = "<\(ns)f>\(XMLScanner.escape(Formula.toFile(body)))</\(ns)f>"
+            var fOpen = "<\(ns)f>"
+            if let e = meta?.arrayExtent {
+                let range = CellRange(a, CellAddress(row: a.row + e.row, col: a.col + e.col))
+                fOpen = "<\(ns)f t=\"array\" ref=\"\(e == CellAddress(row: 0, col: 0) ? ref : range.description)\">"
+            }
+            let f = fOpen + "\(XMLScanner.escape(Formula.toFile(body)))</\(ns)f>"
             switch book.value(sheet: index, a) {
             case .number(let n): return open() + f + "<\(ns)v>\(number(n))</\(ns)v>" + close
             case .text(let t): return open("str") + f + "<\(ns)v>\(XMLScanner.escape(t))</\(ns)v>" + close

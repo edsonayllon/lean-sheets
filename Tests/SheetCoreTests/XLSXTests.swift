@@ -216,4 +216,45 @@ final class XLSXTests: XCTestCase {
         let sheet = String(decoding: try Zip.read(book.xlsxData()).first { $0.name == "xl/worksheets/sheet2.xml" }!.data, as: UTF8.self)
         XCTAssertTrue(sheet.contains("<f t=\"array\" ref=\"C3\">SUM(A1:A2*B1:B2)</f><v>26</v>"), sheet)
     }
+
+    func arrayBook() throws -> Workbook {
+        try Workbook.open(xlsx: Self.fixture(sheet2: """
+        <row r="1"><c r="A1"><v>2</v></c><c r="B1"><v>3</v></c></row>\
+        <row r="2"><c r="A2"><v>4</v></c><c r="B2"><v>5</v></c></row>\
+        <row r="3"><c r="C3"><f t="array" ref="C3">SUM(A1:A2*B1:B2)</f><v>26</v></c>\
+        <c r="D3"><f t="array" ref="D3:D4">A1:A2*B1:B2</f><v>6</v></c></row><row r="4"><c r="D4"><v>20</v></c></row>
+        """))
+    }
+
+    func sheet2(_ book: Workbook) throws -> String {
+        String(decoding: try Zip.read(book.xlsxData()).first { $0.name == "xl/worksheets/sheet2.xml" }!.data, as: UTF8.self)
+    }
+
+    func testArrayFormulasStayArraysWhenTheyMove() throws {
+        let book = try arrayBook()
+        XCTAssertTrue(try sheet2(book).contains("<f t=\"array\" ref=\"D3:D4\">A1:A2*B1:B2</f><v>6</v>"))
+
+        book.insertRows(sheet: 1, at: 2, count: 1)  // the formulas move down a row; their references don't
+        XCTAssertEqual(book.value(sheet: 1, a("C4")), .number(26))
+        var xml = try sheet2(book)
+        XCTAssertTrue(xml.contains("<c r=\"C4\"><f t=\"array\" ref=\"C4\">SUM(A1:A2*B1:B2)</f><v>26</v>"), xml)
+        XCTAssertTrue(xml.contains("<f t=\"array\" ref=\"D4:D5\">"), xml)
+
+        book.insertRows(sheet: 1, at: 0, count: 1)  // now the references move too
+        XCTAssertEqual(book.input(sheet: 1, a("C5")), "=SUM(A2:A3*B2:B3)")
+        XCTAssertEqual(book.value(sheet: 1, a("C5")), .number(26))
+
+        let sorted = try arrayBook()
+        sorted.sortRows(sheet: 1, rows: 0..<3, by: 0, ascending: false)  // row 3 (blank key) stays last
+        XCTAssertEqual(sorted.value(sheet: 1, a("C3")), .number(26))
+        xml = try sheet2(sorted)
+        XCTAssertTrue(xml.contains("<f t=\"array\" ref=\"C3\">"), xml)
+    }
+
+    func testArrayFormulaKeepsBeingAnArrayAfterAFontChange() throws {
+        let book = try arrayBook()
+        book.setFonts(sheet: 1, [a("C3")]) { f in var f = f; f.bold = true; return f }
+        let xml = try sheet2(book)
+        XCTAssertTrue(xml.contains("<f t=\"array\" ref=\"C3\">SUM(A1:A2*B1:B2)</f><v>26</v>"), xml)
+    }
 }

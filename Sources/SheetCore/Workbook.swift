@@ -8,7 +8,10 @@ struct XLSXCell: Equatable {
     var originalInput: String
     var originalValue: CellValue  // for formulas, the cached result
     var shared: Bool  // part of a shared formula; always written out in full
-    var array = false  // an array (Ctrl-Shift-Enter) formula, which Lean Sheets can't evaluate; kept as it was
+    /// For an array (Ctrl-Shift-Enter) formula, how far its range reaches past this cell (0,0 for one cell).
+    /// Lean Sheets can't evaluate array formulas, so it shows the file's result and writes them back as arrays.
+    var arrayExtent: CellAddress?
+    var array: Bool { arrayExtent != nil }
 }
 
 /// The parts of a worksheet's XML that Lean Sheets doesn't model, kept verbatim.
@@ -215,8 +218,11 @@ public final class Workbook: FormulaHost {
         if let v = memo[s]?[a] { return v }
         let key = Key(sheet: s, cell: a)
         if !driving { return drive(key) }
+        // Once the limit is hit this pass is thrown away, so stop at once: re-walking every other branch
+        // without the memo would grow exponentially (a formula that reads the previous row twice).
+        if tooDeep != nil { return .error("#CIRC!") }
         if depth >= Self.maxDepth {
-            if tooDeep == nil { tooDeep = key }
+            tooDeep = key
             return .error("#CIRC!")  // never memoized or shown: the driver retries once `key` has a value
         }
         if inProgress.contains(key) { return .error("#CIRC!") }
@@ -414,10 +420,8 @@ public final class Workbook: FormulaHost {
         // Formulas on every sheet that point at this one.
         for i in all.indices {
             var sheet = all[i]
-            for r in sheet.rows.indices {
-                for c in sheet.rows[r].indices where sheet.rows[r][c].hasPrefix("=") {
-                    let body = String(sheet.rows[r][c].dropFirst())
-                    let rewritten = Formula.rewriteRefs(body) { ref, role in
+            func rewrite(_ body: String) -> String {
+                Formula.rewriteRefs(body) { ref, role in
                         let pointsHere = ref.sheet.map { $0.caseInsensitiveCompare(targetName) == .orderedSame } ?? (i == s)
                         guard pointsHere else { return ref }
                         var out = ref
@@ -430,9 +434,21 @@ public final class Workbook: FormulaHost {
                             out.col = m
                         }
                         return out
-                    }
+                }
+            }
+            for r in sheet.rows.indices {
+                for c in sheet.rows[r].indices where sheet.rows[r][c].hasPrefix("=") {
+                    let body = String(sheet.rows[r][c].dropFirst())
+                    let rewritten = rewrite(body)
                     if rewritten != body { sheet.rows[r][c] = "=" + rewritten }
                 }
+            }
+            // An array formula's file result stays with it when its references move.
+            if var x = sheet.xlsx {
+                for (a, cell) in x.cells where cell.array && cell.originalInput.hasPrefix("=") {
+                    x.cells[a]?.originalInput = "=" + rewrite(String(cell.originalInput.dropFirst()))
+                }
+                sheet.xlsx = x
             }
             all[i] = sheet
         }
@@ -553,7 +569,12 @@ public final class Workbook: FormulaHost {
             }
             if var x = sheet.xlsx, let cells = originalCells {
                 for c in 0..<max(width, 1) {
-                    x.cells[CellAddress(row: to, col: c)] = cells[CellAddress(row: from, col: c)]
+                    var cell = cells[CellAddress(row: from, col: c)]
+                    if cell?.array == true, let old = cell?.originalInput {
+                        // The formula moved with its row; its file result still belongs to it.
+                        cell?.originalInput = Workbook.copiedInput(old, from: CellAddress(row: from, col: c), to: CellAddress(row: to, col: c))
+                    }
+                    x.cells[CellAddress(row: to, col: c)] = cell
                 }
                 sheet.xlsx = x
             }
@@ -619,6 +640,19 @@ public final class Workbook: FormulaHost {
         }
         if !changes.isEmpty { setInputs(sheet: s, changes) }
         return changes.count
+    }
+
+    /// The input for a formula moved by cut and paste: references to cells inside the moved `block` follow it
+    /// (absolute ones too), and references to anything outside stay put, as in Excel.
+    public static func movedInput(_ input: String, block: CellRange, rows dr: Int, cols dc: Int) -> String {
+        guard input.hasPrefix("="), input.count > 1 else { return input }
+        return "=" + Formula.rewriteRefs(String(input.dropFirst())) { ref, _ in
+            guard ref.sheet == nil, let row = ref.row, block.contains(CellAddress(row: row, col: ref.col)) else { return ref }
+            var r = ref
+            r.row = row + dr
+            r.col += dc
+            return r.col < 0 || row + dr < 0 ? nil : r
+        }
     }
 
     /// The input to put in `to` when copying `from`'s content there: formulas move their relative references.

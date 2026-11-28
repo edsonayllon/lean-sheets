@@ -238,7 +238,6 @@ struct Evaluator {
             return s.compare(k, options: [.caseInsensitive]) == .orderedSame
         case (.number(let x), .number(let y)): return x == y
         case (.bool(let x), .bool(let y)): return x == y
-        case (.empty, .empty): return true
         default: return false
         }
     }
@@ -534,7 +533,7 @@ struct Evaluator {
             guard let k = n(1), k >= 0, Double(t.count) * k.rounded(.towardZero) <= 32767, let count = k.clampedInt else {
                 return .error("#VALUE!")
             }
-            return .text(String(repeating: t, count: count))
+            return .text(t.isEmpty ? "" : String(repeating: t, count: count))
         case "EXACT": return .bool(text(s(0)) == text(s(1)))
         case "VALUE":
             let v = s(0)
@@ -652,11 +651,11 @@ struct Evaluator {
             month = (month - 1).floorMod(12) + 1
             guard (1900...9999).contains(year) else { return .error("#NUM!") }
             let serial = NumberFormat.serial(year: year, month: month, day: 1) + d.rounded(.down) - 1 - (host.date1904 ? 1462 : 0)
-            guard serial >= 0, serial < NumberFormat.maxSerial else { return .error("#NUM!") }
+            guard serial >= 0, serial < NumberFormat.maxSerial(date1904: host.date1904) else { return .error("#NUM!") }
             return .number(serial)
         case "YEAR", "MONTH", "DAY", "WEEKDAY", "HOUR", "MINUTE", "SECOND":
             guard let x = n(0), x >= 0 else { return .error("#VALUE!") }
-            guard x < NumberFormat.maxSerial else { return .error("#NUM!") }
+            guard x < NumberFormat.maxSerial(date1904: host.date1904) else { return .error("#NUM!") }
             let p = NumberFormat.dateParts(x, date1904: host.date1904)
             switch name {
             case "YEAR": return .number(Double(p.year))
