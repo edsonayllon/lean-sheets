@@ -17,7 +17,7 @@ struct XLSXCell: Equatable {
     var arrayLive = false
     /// For a value cell inside a multi-cell array formula, where it sits in the array (row and column offset).
     var arrayMember: CellAddress?
-    /// For a formula, the attributes of its <f> other than its kind and range (ca and aca: always recalculate).
+    /// For a formula, ca and aca from its <f>: Excel's notes that it's always recalculated.
     var formulaAttrs: [XMLAttribute] = []
     /// False for an entry a move or a paste made. `attrs` and `inner` aren't this cell's XML then, so the cell
     /// is always written fresh.
@@ -57,6 +57,9 @@ struct XLSXSheetState: Equatable {
     /// Each array formula as the file had it, by where the file had it. One that's still there, unchanged, is
     /// written back exactly as it was; `cells` can't tell, because its entries move with their rows.
     var fileArrays: [CellAddress: XLSXCell] = [:]
+    /// Whether some array formula's range is too big to have had every cell marked as part of it when the file
+    /// was read (see `Workbook.markedRangeLimit`). Its cells are then found by where they are.
+    var unmarkedRanges = false
     var rowAttrs: [Int: [XMLAttribute]] = [:]
     var colAttrs: [Int: [XMLAttribute]] = [:]
 }
@@ -395,7 +398,7 @@ public final class Workbook: FormulaHost {
         guard !input.isEmpty, let meta = sheets[s].xlsx?.cells[a], meta.arrayMember != nil,
               let v = arrayMemberValue(sheet: s, a, meta) else { return input }
         // What the file stored stands for the file's value. Nothing else that's stored stands for anything.
-        if meta.fromFile, Workbook.sameResult(v, meta.originalValue) { return input }
+        if meta.fromFile, input == meta.originalInput, Workbook.sameResult(v, meta.originalValue) { return input }
         switch v {
         case .empty: return ""
         case .number(let n):
@@ -453,26 +456,24 @@ public final class Workbook: FormulaHost {
                 if let e = cells[anchor]?.arrayExtent, place.row <= e.row, place.col <= e.col { found.insert(anchor) }
             }
         }
+        // A range too big to have every cell marked: its cells are the ones inside it.
+        if sheets[s].xlsx?.unmarkedRanges == true {
+            for (a, cell) in cells {
+                guard let e = cell.arrayExtent, (e.row + 1) * (e.col + 1) > Workbook.markedRangeLimit else { continue }
+                let range = CellRange(a, CellAddress(row: a.row + e.row, col: a.col + e.col))
+                if touched.contains(where: range.contains) { found.insert(a) }
+            }
+        }
         return found
     }
 
-    /// Breaks up multi-cell array formulas that can't go on filling their range (see `endArrays`). Each of the
-    /// other cells keeps the result it shows, as a plain value, and the formula goes on in its own cell. It's
-    /// called before the change, on a copy of the sheet as it is, while the results can still be worked out.
-    private func breakUp(_ anchors: some Sequence<CellAddress>, in sheet: inout Sheet, index s: Int) {
-        guard let cells = sheets[s].xlsx?.cells else { return }
-        for a in anchors {
-            guard let e = cells[a]?.arrayExtent, e.row > 0 || e.col > 0 else { continue }
-            for (m, place) in Workbook.otherCells(of: a, reaching: e) where cells[m]?.arrayMember == place {
-                let shown = shownInput(sheet: s, m)
-                if shown != sheets[s].input(m) { sheet.set(shown, at: m) }
-                sheet.xlsx?.cells[m]?.arrayMember = nil
-            }
-            sheet.xlsx?.cells[a]?.arrayExtent = CellAddress(row: 0, col: 0)
-            // Without its range it no longer spills: it would run into the values it left behind.
-            sheet.xlsx?.cells[a]?.attrs.removeAll { $0.name == "cm" }
-        }
-    }
+    /// Every cell of an array formula's range is marked as part of it when the file is read, the cells the
+    /// file left out too, up to ranges of this many cells. No real array formula is bigger.
+    static let markedRangeLimit = 100_000
+
+    /// What a cell of a worked-out range holds when its result is empty: empty text. A cell with nothing in it
+    /// reads as empty and isn't drawn, so a later result would have nowhere to show.
+    static let emptyResult = "'"
 
     /// The cells stop being array formulas or parts of one's range: what a paste covers is replaced.
     private static func clearArrays<C: Sequence>(at cells: C, in sheet: inout Sheet) where C.Element == CellAddress {
@@ -486,30 +487,37 @@ public final class Workbook: FormulaHost {
     /// what's typed in the cells (see `setInputs`), so it's undone by restoring the workbook; writing to any
     /// other cells changes nothing but their inputs.
     public func coversArrayFormulas<C: Sequence>(sheet s: Int, _ cells: C) -> Bool where C.Element == CellAddress {
-        guard let metas = sheets[s].xlsx?.cells else { return false }
-        return cells.contains { a in metas[a].map { $0.array || $0.arrayMember != nil } ?? false }
+        guard let state = sheets[s].xlsx else { return false }
+        if cells.contains(where: { a in state.cells[a].map { $0.array || $0.arrayMember != nil } ?? false }) { return true }
+        return state.unmarkedRanges && !arrayFormulas(sheet: s, with: cells).isEmpty
+    }
+
+    /// The range of the array formula that fills several cells and has `a` among them, if there is one.
+    public func arrayFormulaRange(sheet s: Int, _ a: CellAddress) -> CellRange? {
+        guard let anchor = arrayFormulas(sheet: s, with: [a]).first, let e = sheets[s].xlsx?.cells[anchor]?.arrayExtent else { return nil }
+        return CellRange(anchor, CellAddress(row: anchor.row + e.row, col: anchor.col + e.col))
     }
 
     /// An edit that might change part of an array formula's range.
-    public enum Edit {
+    private enum Edit {
         /// Typing in cells or clearing them.
         case inputs([CellAddress: String])
         /// Paste and Fill: cells replaced by copies.
         case paste([CellAddress: String])
         /// Cut cells landing on a range.
         case move(onto: CellRange)
-        case insertRows(at: Int, count: Int), deleteRows(at: Int, count: Int)
-        case insertColumns(at: Int, count: Int), deleteColumns(at: Int, count: Int)
+        /// Rows or columns inserted or deleted.
+        case shift(rows: Bool, at: Int, count: Int, deleting: Bool)
         case sort(rows: Range<Int>)
     }
 
     /// The range of an array formula that stops `edit`, if one does. An array formula that fills several cells
     /// is one thing, as in Excel: it can't be changed in part. Typing in one of its cells or clearing it,
     /// pasting or moving cells over some of it, inserting or deleting rows or columns through it, and sorting
-    /// its rows apart are all refused, and every function that edits a sheet checks here first and does nothing
-    /// if it's stopped. What goes ahead: an edit that takes in the whole range, and a formula typed over the
-    /// array's own formula, which is the array formula from then on.
-    public func arrayFormula(splitBy edit: Edit, sheet s: Int) -> CellRange? {
+    /// its rows apart are all refused. Every function that edits a sheet checks here first; if it's stopped it
+    /// changes nothing and returns the range. What goes ahead: an edit that takes in the whole range, and a
+    /// formula typed over the array's own formula, which is the array formula from then on.
+    private func arrayFormula(splitBy edit: Edit, sheet s: Int) -> CellRange? {
         guard let cells = sheets[s].xlsx?.cells else { return nil }
         func range(_ a: CellAddress) -> CellRange? {
             cells[a]?.arrayExtent.map { CellRange(a, CellAddress(row: a.row + $0.row, col: a.col + $0.col)) }
@@ -517,60 +525,62 @@ public final class Workbook: FormulaHost {
         func first(where split: (CellRange) -> Bool) -> CellRange? {
             arrayFormulas(sheet: s, where: split).min().flatMap(range)
         }
-        func through(_ span: ClosedRange<Int>, at k: Int, count n: Int, deleting: Bool) -> Bool {
-            guard n > 0 else { return false }
-            if !deleting { return span.lowerBound < k && k <= span.upperBound }
-            let gone = k...(k + n - 1)
-            return span.overlaps(gone) && !(gone.lowerBound <= span.lowerBound && span.upperBound <= gone.upperBound)
-        }
         switch edit {
         case .inputs(let changes), .paste(let changes):
             var typing = false
             if case .inputs = edit { typing = true }
             for a in arrayFormulas(sheet: s, with: changes.keys).sorted() {
-                guard let e = cells[a]?.arrayExtent, let whole = range(a) else { continue }
-                let others = Workbook.otherCells(of: a, reaching: e).map(\.at)
-                // All of it is replaced: nothing that holds anything is left out.
-                if !([a] + others).contains(where: { changes[$0] == nil && !sheets[s].input($0).isEmpty }) { continue }
+                guard let whole = range(a) else { continue }
                 // Its formula is edited.
-                if typing, changes[a]?.hasPrefix("=") == true, !others.contains(where: { changes[$0] != nil }) { continue }
-                return whole
+                if typing, changes[a]?.hasPrefix("=") == true, !changes.keys.contains(where: { $0 != a && whole.contains($0) }) { continue }
+                // Otherwise all of it has to be replaced: nothing that holds anything left out. The range is
+                // walked only as far as the first such cell, which for one typed cell is at once.
+                for r in whole.rows {
+                    for c in whole.cols {
+                        let at = CellAddress(row: r, col: c)
+                        if changes[at] == nil, !sheets[s].input(at).isEmpty { return whole }
+                    }
+                }
             }
             return nil
         case .move(let onto):
             return first { r in
                 r.rows.overlaps(onto.rows) && r.cols.overlaps(onto.cols) && !(onto.contains(r.start) && onto.contains(r.end))
             }
-        case .insertRows(let k, let n): return first { through($0.rows, at: k, count: n, deleting: false) }
-        case .deleteRows(let k, let n): return first { through($0.rows, at: k, count: n, deleting: true) }
-        case .insertColumns(let k, let n): return first { through($0.cols, at: k, count: n, deleting: false) }
-        case .deleteColumns(let k, let n): return first { through($0.cols, at: k, count: n, deleting: true) }
+        case .shift(let byRows, let k, let n, let deleting):
+            guard n > 0 else { return nil }
+            return first { r in
+                let span = byRows ? r.rows : r.cols
+                if !deleting { return span.lowerBound < k && k <= span.upperBound }
+                let gone = k...(k + n - 1)
+                return span.overlaps(gone) && !(gone.lowerBound <= span.lowerBound && span.upperBound <= gone.upperBound)
+            }
         case .sort(let rows): return first { $0.rowCount > 1 && rows.overlaps($0.rows) }
         }
     }
 
     /// What `changes` to a sheet's inputs do to the array formulas they write to, once `arrayFormula(splitBy:)`
-    /// has let them through. A range that's replaced whole is ordinary cells afterwards, and so is the cell of
-    /// a one-cell array formula that gets anything but a formula. A formula typed over an array formula is the
-    /// array formula from then on.
+    /// has let them through. A range that's replaced whole is ordinary cells afterwards. A formula typed over
+    /// an array formula is the array formula from then on. The cell of a one-cell array formula stays one
+    /// whatever is typed in it, since there's no other way to make a formula an array formula again.
     private func endArrays(writtenBy changes: [CellAddress: String], in sheet: inout Sheet, index s: Int) {
         guard let cells = sheets[s].xlsx?.cells else { return }
-        var alone: [CellAddress] = []
         for (a, new) in changes {
             guard let cell = cells[a] else { continue }
             if cell.arrayMember != nil { sheet.xlsx?.cells[a]?.arrayMember = nil }
-            guard let e = cell.arrayExtent else { continue }
+            guard let e = cell.arrayExtent, e.row > 0 || e.col > 0 else { continue }
+            let whole = CellRange(a, CellAddress(row: a.row + e.row, col: a.col + e.col))
             let others = Workbook.otherCells(of: a, reaching: e)
-            if !new.hasPrefix("=") || others.contains(where: { changes[$0.at] != nil }) {
+            if !new.hasPrefix("=") || changes.keys.contains(where: { $0 != a && whole.contains($0) }) {
                 sheet.xlsx?.cells[a]?.clearArray()
                 for (m, place) in others where cells[m]?.arrayMember == place { sheet.xlsx?.cells[m]?.arrayMember = nil }
-            } else if others.contains(where: { sheets[s].input($0.at).isEmpty }) {
-                // The new formula is worked out here, and an empty cell of the range couldn't show its result
-                // (the array kept the file's results until now). So it goes on in its own cell.
-                alone.append(a)
+            } else {
+                // The new formula is worked out here, whatever the old one was.
+                for (m, place) in others where cells[m]?.arrayMember == place && sheets[s].input(m).isEmpty {
+                    sheet.set(Workbook.emptyResult, at: m)
+                }
             }
         }
-        breakUp(alone, in: &sheet, index: s)
     }
 
     /// An array formula among copied cells.
@@ -581,12 +591,21 @@ public final class Workbook: FormulaHost {
         public var rows: Int, cols: Int
         /// Excel's mark on a formula that spills. The number means something only in the workbook it's from.
         public var spill: Int?
-        /// For an array formula that shows the file's results, not ones worked out here: those results, for
-        /// each cell of the range it brings. They go where a cut goes; a copy is always worked out.
+        /// For a cut array formula that shows the file's results, not ones worked out here: those results,
+        /// for each cell of the range it brings. They go where the cut goes. A copy has none: its references
+        /// move, so it's always worked out.
         public var results: [[CellValue]]?
 
         public init(row: Int, col: Int, rows: Int = 0, cols: Int = 0, spill: Int? = nil, results: [[CellValue]]? = nil) {
             (self.row, self.col, self.rows, self.cols, self.spill, self.results) = (row, col, rows, cols, spill, results)
+        }
+
+        /// As it's pasted into another workbook: worked out there, since its formula reads that workbook's
+        /// cells, and without a spill mark, which means something only in its own workbook.
+        public var inAnotherWorkbook: ArrayCopy {
+            var copy = self
+            (copy.spill, copy.results) = (nil, nil)
+            return copy
         }
 
         /// As numbers and text only, for the pasteboard (which holds it as JSON).
@@ -633,8 +652,9 @@ public final class Workbook: FormulaHost {
     }
 
     /// What Copy and Cut take from `range`: each cell as the formula bar shows it, and which of them are array
-    /// formulas, so they're still array formulas where they're pasted.
-    public func copiedCells(sheet s: Int, _ range: CellRange) -> (cells: [[String]], arrays: [ArrayCopy]) {
+    /// formulas, so they're still array formulas where they're pasted. A `cut` also takes the file's results of
+    /// those that keep them.
+    public func copiedCells(sheet s: Int, _ range: CellRange, cut: Bool = false) -> (cells: [[String]], arrays: [ArrayCopy]) {
         let cells = range.rows.map { r in range.cols.map { shownInput(sheet: s, CellAddress(row: r, col: $0)) } }
         guard let metas = sheets[s].xlsx?.cells else { return (cells, []) }
         var arrays: [ArrayCopy] = []
@@ -649,7 +669,7 @@ public final class Workbook: FormulaHost {
                 // A formula copied without its range shows one result here, so it isn't left to spill in Excel.
                 // Nor is one that was edited: it's saved without the mark where it is, too.
                 let spill = whole && input == meta.originalInput ? meta.attrs.first { $0.name == "cm" }.flatMap { Int($0.value) } : nil
-                let results: [[CellValue]]? = Workbook.worksOut(meta, input: input) ? nil : (0...reach.row).map { dr in
+                let results: [[CellValue]]? = !cut || Workbook.worksOut(meta, input: input) ? nil : (0...reach.row).map { dr in
                     (0...reach.col).map { dc in value(sheet: s, CellAddress(row: r + dr, col: c + dc)) }
                 }
                 arrays.append(ArrayCopy(row: r - range.start.row, col: c - range.start.col, rows: reach.row, cols: reach.col,
@@ -660,26 +680,22 @@ public final class Workbook: FormulaHost {
     }
 
     /// Makes the formula that a paste or a move has just put at `a` an array formula, with the other cells of
-    /// its range if `copy` has them. With `keepingResults`, one that showed the file's results goes on showing
-    /// them (a cut); otherwise it's worked out here (a copy, whose references have moved).
-    private static func land(_ copy: ArrayCopy, at a: CellAddress, in sheet: inout Sheet, keepingResults: Bool) {
+    /// its range if `copy` has them. One that brings the file's results goes on showing them (a cut); otherwise
+    /// it's worked out here.
+    private static func land(_ copy: ArrayCopy, at a: CellAddress, in sheet: inout Sheet) {
         guard sheet.xlsx != nil, sheet.input(a).hasPrefix("=") else { return }
-        var others = otherCells(of: a, reaching: CellAddress(row: copy.rows, col: copy.cols))
-        var spill = copy.spill
-        let results = keepingResults ? copy.results : nil
+        let others = otherCells(of: a, reaching: CellAddress(row: copy.rows, col: copy.cols))
         func result(_ place: CellAddress) -> CellValue {
-            guard let results, place.row < results.count, place.col < results[place.row].count else { return .empty }
+            guard let results = copy.results, place.row < results.count, place.col < results[place.row].count else { return .empty }
             return results[place.row][place.col]
         }
-        // An empty cell reads as empty, so it could never show a result worked out for it. A range with one
-        // lands as its formula alone, with the other results as plain values, which is what the file then says.
-        if results == nil, others.contains(where: { sheet.input($0.at).isEmpty }) { (others, spill) = ([], nil) }
         var cell = XLSXCell.arriving(over: sheet.xlsx?.cells[a], input: sheet.input(a), value: result(CellAddress(row: 0, col: 0)))
-        if let spill { cell.attrs = [XMLAttribute(name: "cm", value: String(spill))] }
-        cell.arrayExtent = others.isEmpty ? CellAddress(row: 0, col: 0) : CellAddress(row: copy.rows, col: copy.cols)
-        cell.arrayLive = results == nil
+        if let spill = copy.spill { cell.attrs = [XMLAttribute(name: "cm", value: String(spill))] }
+        cell.arrayExtent = CellAddress(row: copy.rows, col: copy.cols)
+        cell.arrayLive = copy.results == nil
         sheet.xlsx?.cells[a] = cell
         for (m, place) in others {
+            if copy.results == nil, sheet.input(m).isEmpty { sheet.set(emptyResult, at: m) }
             var other = XLSXCell.arriving(over: sheet.xlsx?.cells[m], input: sheet.input(m), value: result(place))
             other.arrayMember = place
             sheet.xlsx?.cells[m] = other
@@ -687,14 +703,14 @@ public final class Workbook: FormulaHost {
     }
 
     /// Paste and Fill: puts copies in cells. A copied array formula is an array formula where it lands, worked
-    /// out there (the file's result belonged to the original). Cells that were cut and can't be moved (the
-    /// workbook changed since, or it's another one) are pasted with `cut`: nothing about their formulas has
-    /// changed, so an array formula that showed the file's results goes on showing them. An array formula whose
-    /// whole range the paste covers is replaced with the rest. Returns false, having done nothing, if the paste
-    /// would cover part of one (see `arrayFormula(splitBy:)`).
+    /// out there (the file's result belonged to the original). A cut one that brings the file's results goes on
+    /// showing them: that's a cut pasted after the workbook changed, which can't be moved but whose formulas
+    /// still read the same cells. An array formula whose whole range the paste covers is replaced with the
+    /// rest. If the paste would cover part of one, nothing changes and its range is returned (see
+    /// `arrayFormula(splitBy:)`, as for every edit below).
     @discardableResult
-    public func paste(sheet s: Int, _ changes: [CellAddress: String], arrays: [CellAddress: ArrayCopy] = [:], cut: Bool = false) -> Bool {
-        guard arrayFormula(splitBy: .paste(changes), sheet: s) == nil else { return false }
+    public func paste(sheet s: Int, _ changes: [CellAddress: String], arrays: [CellAddress: ArrayCopy] = [:]) -> CellRange? {
+        if let stopped = arrayFormula(splitBy: .paste(changes), sheet: s) { return stopped }
         var sheet = sheets[s]
         // A new workbook has nothing from a file to keep its cells in until an array formula needs it.
         if sheet.xlsx == nil, rich, !arrays.isEmpty { sheet.xlsx = XLSXSheetState(path: "", ns: "", prefix: "", suffix: "") }
@@ -705,10 +721,10 @@ public final class Workbook: FormulaHost {
             let others = Workbook.otherCells(of: a, reaching: CellAddress(row: copy.rows, col: copy.cols))
             if !others.allSatisfy({ changes[$0.at] != nil }) { (copy.rows, copy.cols, copy.spill) = (0, 0, nil) }
             if copy.rows == 0, copy.cols == 0, let first = copy.results?.first?.first { copy.results = [[first]] }
-            Workbook.land(copy, at: a, in: &sheet, keepingResults: cut)
+            Workbook.land(copy, at: a, in: &sheet)
         }
         sheets[s] = sheet
-        return true
+        return nil
     }
 
     private func formulaValue(sheet s: Int, _ a: CellAddress, body: String) -> CellValue {
@@ -890,21 +906,21 @@ public final class Workbook: FormulaHost {
     // MARK: Editing
 
     @discardableResult
-    public func setInput(sheet s: Int, _ a: CellAddress, _ value: String) -> Bool {
+    public func setInput(sheet s: Int, _ a: CellAddress, _ value: String) -> CellRange? {
         setInputs(sheet: s, [a: value])
     }
 
-    /// Sets what's typed in cells. Returns false, having done nothing, if that would change part of an array
-    /// formula's range (see `arrayFormula(splitBy:)`). Where it changes an array formula in a way that's
-    /// allowed, setting the old inputs again doesn't bring the array back (see `coversArrayFormulas`).
+    /// Sets what's typed in cells. If that would change part of an array formula's range, nothing changes and
+    /// the range is returned. Where it changes an array formula in a way that's allowed, setting the old inputs
+    /// again doesn't bring the array back (see `coversArrayFormulas`).
     @discardableResult
-    public func setInputs(sheet s: Int, _ changes: [CellAddress: String]) -> Bool {
-        guard arrayFormula(splitBy: .inputs(changes), sheet: s) == nil else { return false }
+    public func setInputs(sheet s: Int, _ changes: [CellAddress: String]) -> CellRange? {
+        if let stopped = arrayFormula(splitBy: .inputs(changes), sheet: s) { return stopped }
         var sheet = sheets[s]
         endArrays(writtenBy: changes, in: &sheet, index: s)
         for (a, v) in changes { sheet.set(v, at: a) }
         sheets[s] = sheet
-        return true
+        return nil
     }
 
     public func setColumnWidth(sheet s: Int, column: Int, width: Double?) {
@@ -913,25 +929,25 @@ public final class Workbook: FormulaHost {
     }
 
     /// Inserts `count` empty rows before `row`, moving formulas and references along. Like the three below, it
-    /// returns false, having done nothing, if the rows would go through an array formula's range.
+    /// changes nothing and returns the range if the rows would go through an array formula's range.
     @discardableResult
-    public func insertRows(sheet s: Int, at row: Int, count: Int) -> Bool {
-        arrayFormula(splitBy: .insertRows(at: row, count: count), sheet: s) == nil && shift(sheet: s, rows: true, at: row, count: count)
+    public func insertRows(sheet s: Int, at row: Int, count: Int) -> CellRange? {
+        shift(sheet: s, rows: true, at: row, count: count)
     }
 
     @discardableResult
-    public func deleteRows(sheet s: Int, at row: Int, count: Int) -> Bool {
-        arrayFormula(splitBy: .deleteRows(at: row, count: count), sheet: s) == nil && shift(sheet: s, rows: true, at: row, count: -count)
+    public func deleteRows(sheet s: Int, at row: Int, count: Int) -> CellRange? {
+        shift(sheet: s, rows: true, at: row, count: -count)
     }
 
     @discardableResult
-    public func insertColumns(sheet s: Int, at col: Int, count: Int) -> Bool {
-        arrayFormula(splitBy: .insertColumns(at: col, count: count), sheet: s) == nil && shift(sheet: s, rows: false, at: col, count: count)
+    public func insertColumns(sheet s: Int, at col: Int, count: Int) -> CellRange? {
+        shift(sheet: s, rows: false, at: col, count: count)
     }
 
     @discardableResult
-    public func deleteColumns(sheet s: Int, at col: Int, count: Int) -> Bool {
-        arrayFormula(splitBy: .deleteColumns(at: col, count: count), sheet: s) == nil && shift(sheet: s, rows: false, at: col, count: -count)
+    public func deleteColumns(sheet s: Int, at col: Int, count: Int) -> CellRange? {
+        shift(sheet: s, rows: false, at: col, count: -count)
     }
 
     /// Where index `x` ends up after inserting (count > 0) or deleting (count < 0) at `k`; nil if deleted.
@@ -948,8 +964,9 @@ public final class Workbook: FormulaHost {
         }
     }
 
-    private func shift(sheet s: Int, rows byRows: Bool, at k: Int, count n: Int) -> Bool {
-        guard n != 0, k >= 0 else { return true }
+    private func shift(sheet s: Int, rows byRows: Bool, at k: Int, count n: Int) -> CellRange? {
+        guard n != 0, k >= 0 else { return nil }
+        if let stopped = arrayFormula(splitBy: .shift(rows: byRows, at: k, count: abs(n), deleting: n < 0), sheet: s) { return stopped }
         var all = sheets
         let targetName = all[s].name
 
@@ -1048,7 +1065,7 @@ public final class Workbook: FormulaHost {
         }
         all[s] = sheet
         sheets = all
-        return true
+        return nil
     }
 
     static func shiftKeys<V>(_ dict: [Int: V], at k: Int, count n: Int) -> [Int: V] {
@@ -1059,12 +1076,12 @@ public final class Workbook: FormulaHost {
         return out
     }
 
-    /// Sorts rows `rows` of a sheet by the values in `column`. Empty cells always go last. Returns false,
-    /// having done nothing, if that would sort the rows of an array formula's range apart.
+    /// Sorts rows `rows` of a sheet by the values in `column`. Empty cells always go last. If that would sort
+    /// the rows of an array formula's range apart, nothing changes and the range is returned.
     @discardableResult
-    public func sortRows(sheet s: Int, rows: Range<Int>, by column: Int, ascending: Bool) -> Bool {
-        guard rows.count > 1 else { return true }
-        guard arrayFormula(splitBy: .sort(rows: rows), sheet: s) == nil else { return false }
+    public func sortRows(sheet s: Int, rows: Range<Int>, by column: Int, ascending: Bool) -> CellRange? {
+        guard rows.count > 1 else { return nil }
+        if let stopped = arrayFormula(splitBy: .sort(rows: rows), sheet: s) { return stopped }
         let evaluator = Evaluator(host: self, sheet: s)
         let keyed = rows.map { r -> (Int, CellValue) in (r, value(sheet: s, CellAddress(row: r, col: column))) }
         let order = keyed.sorted { a, b in
@@ -1105,7 +1122,7 @@ public final class Workbook: FormulaHost {
             }
         }
         sheets[s] = sheet
-        return true
+        return nil
     }
 
     /// Whether row 1 looks like column titles: every filled cell is text, and some column below it isn't.
@@ -1242,13 +1259,13 @@ public final class Workbook: FormulaHost {
     /// `onto`, the way Excel moves cells: formulas anywhere in the workbook that pointed at the cut cells now
     /// point at their new place, formulas in the moved cells keep pointing where they did, and references to
     /// cells the paste covers become #REF!. `cells` and `arrays` are what `copiedCells` gave when they were cut.
-    /// Returns false, having done nothing, if they'd land on part of an array formula's range.
+    /// If they'd land on part of an array formula's range, nothing changes and the range is returned.
     @discardableResult
     public func moveCells(_ cells: [[String]], arrays: [ArrayCopy] = [], from block: CellRange, sheet from: Int,
-                          to: CellAddress, sheet onto: Int) -> Bool {
+                          to: CellAddress, sheet onto: Int) -> CellRange? {
         let size = (rows: block.rows.count, cols: block.cols.count)
         let covered = CellRange(to, CellAddress(row: to.row + size.rows - 1, col: to.col + size.cols - 1))
-        guard arrayFormula(splitBy: .move(onto: covered), sheet: onto) == nil else { return false }
+        if let stopped = arrayFormula(splitBy: .move(onto: covered), sheet: onto) { return stopped }
         let move = Move(source: sheets[from].name, block: block, rows: to.row - block.start.row,
                         cols: to.col - block.start.col, destination: sheets[onto].name, overwritten: covered)
         var all = sheets
@@ -1272,10 +1289,10 @@ public final class Workbook: FormulaHost {
         for copy in arrays {
             let a = CellAddress(row: block.start.row + copy.row, col: block.start.col + copy.col)
             guard block.contains(a) else { continue }
-            Workbook.land(copy, at: CellAddress(row: a.row + move.rows, col: a.col + move.cols), in: &all[onto], keepingResults: true)
+            Workbook.land(copy, at: CellAddress(row: a.row + move.rows, col: a.col + move.cols), in: &all[onto])
         }
         sheets = all
-        return true
+        return nil
     }
 
     /// The input to put in `to` when copying `from`'s content there: formulas move their relative references.

@@ -144,17 +144,18 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         sheetDocument?.setInputs(changes, sheet: sheetIndex, actionName: actionName) ?? false
     }
 
-    func grid(_ grid: GridView, paste changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], cut: Bool, actionName: String) -> Bool {
-        sheetDocument?.paste(changes, arrays: arrays, cut: cut, sheet: sheetIndex, actionName: actionName) ?? false
+    func grid(_ grid: GridView, paste changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], actionName: String) -> Bool {
+        sheetDocument?.paste(changes, arrays: arrays, sheet: sheetIndex, actionName: actionName) ?? false
     }
 
     func grid(_ grid: GridView, moveCells cells: [[String]], arrays: [Workbook.ArrayCopy], from block: CellRange, sheet: Int, to: CellAddress) -> Bool {
         let onto = sheetIndex
-        let covered = CellRange(to, CellAddress(row: to.row + block.rowCount - 1, col: to.col + block.colCount - 1))
-        return sheetDocument?.perform("Paste", sheet: onto, edit: .move(onto: covered)) { book in
+        return sheetDocument?.attempt("Paste", sheet: onto) { book in
             book.moveCells(cells, arrays: arrays, from: block, sheet: sheet, to: to, sheet: onto)
         } ?? false
     }
+
+    func grid(_ grid: GridView, refused range: CellRange) { refuse(range) }
 
     /// An edit was refused because it would have changed part of the array formula in `range`. An alert, as in
     /// Excel: a line in the status bar would be gone with the next move of the selection.
@@ -220,6 +221,10 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         }
         if window?.firstResponder !== formulaField.currentEditor(), !grid.isEditing {
             formulaField.stringValue = workbook.shownInput(sheet: sheetIndex, grid.active)
+            // A cell of an array formula's range other than its first can't be typed in, so the field doesn't
+            // take typing there: what was typed would only be refused and lost.
+            let range = workbook.arrayFormulaRange(sheet: sheetIndex, grid.active)
+            formulaField.isEditable = range == nil || range?.start == grid.active
         }
     }
 
@@ -401,7 +406,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         let s = grid.usedSelection
         let at = below ? s.end.row + 1 : s.start.row
         let n = s.rowCount
-        guard sheetDocument?.perform(n > 1 ? "Insert Rows" : "Insert Row", sheet: sheetIndex, edit: .insertRows(at: at, count: n), {
+        guard sheetDocument?.attempt(n > 1 ? "Insert Rows" : "Insert Row", sheet: sheetIndex, {
             $0.insertRows(sheet: sheetIndex, at: at, count: n)
         }) == true else { return }
         grid.selectRows(at, at + n - 1)
@@ -413,7 +418,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         let s = grid.usedSelection
         let at = after ? s.end.col + 1 : s.start.col
         let n = s.colCount
-        guard sheetDocument?.perform(n > 1 ? "Insert Columns" : "Insert Column", sheet: sheetIndex, edit: .insertColumns(at: at, count: n), {
+        guard sheetDocument?.attempt(n > 1 ? "Insert Columns" : "Insert Column", sheet: sheetIndex, {
             $0.insertColumns(sheet: sheetIndex, at: at, count: n)
         }) == true else { return }
         grid.selectColumns(at, at + n - 1)
@@ -422,8 +427,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     @objc func deleteRows(_ sender: Any?) {
         if grid.isEditing { grid.cancelEditing() }
         let s = grid.usedSelection
-        guard sheetDocument?.perform(s.rowCount > 1 ? "Delete Rows" : "Delete Row", sheet: sheetIndex,
-                                     edit: .deleteRows(at: s.start.row, count: s.rowCount), {
+        guard sheetDocument?.attempt(s.rowCount > 1 ? "Delete Rows" : "Delete Row", sheet: sheetIndex, {
             $0.deleteRows(sheet: sheetIndex, at: s.start.row, count: s.rowCount)
         }) == true else { return }
         grid.select(CellAddress(row: s.start.row, col: grid.active.col))
@@ -432,8 +436,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     @objc func deleteColumns(_ sender: Any?) {
         if grid.isEditing { grid.cancelEditing() }
         let s = grid.usedSelection
-        guard sheetDocument?.perform(s.colCount > 1 ? "Delete Columns" : "Delete Column", sheet: sheetIndex,
-                                     edit: .deleteColumns(at: s.start.col, count: s.colCount), {
+        guard sheetDocument?.attempt(s.colCount > 1 ? "Delete Columns" : "Delete Column", sheet: sheetIndex, {
             $0.deleteColumns(sheet: sheetIndex, at: s.start.col, count: s.colCount)
         }) == true else { return }
         grid.select(CellAddress(row: grid.active.row, col: s.start.col))
@@ -455,7 +458,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         }
         guard rows.count > 1 else { NSSound.beep(); return }
         let column = grid.active.col
-        guard sheetDocument?.perform("Sort", sheet: sheetIndex, edit: .sort(rows: rows), {
+        guard sheetDocument?.attempt("Sort", sheet: sheetIndex, {
             $0.sortRows(sheet: sheetIndex, rows: rows, by: column, ascending: ascending)
         }) == true else { return }
         grid.pulse(rows.prefix(200).map { CellAddress(row: $0, col: column) })

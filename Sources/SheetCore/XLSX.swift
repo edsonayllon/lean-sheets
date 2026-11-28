@@ -361,7 +361,7 @@ enum XLSXReader {
                     shared: shared,
                     arrayExtent: arrayExtent
                 )
-                cell.formulaAttrs = formulaAttrs.filter { !["t", "ref", "si"].contains($0.name) }
+                cell.formulaAttrs = formulaAttrs.filter { ["ca", "aca"].contains($0.name) }
                 state.cells[address] = cell
                 if arrayExtent != nil { state.fileArrays[address] = cell }
                 if !input.isEmpty {
@@ -382,7 +382,8 @@ enum XLSXReader {
         // to a size no real array formula has; past it, only the cells the file has are marked).
         for (anchor, cell) in state.cells {
             guard let e = cell.arrayExtent, e != CellAddress(row: 0, col: 0) else { continue }
-            let all = (e.row + 1) * (e.col + 1) <= 100_000
+            let all = (e.row + 1) * (e.col + 1) <= Workbook.markedRangeLimit
+            if !all { state.unmarkedRanges = true }
             for r in 0...e.row {
                 for c in 0...e.col where r > 0 || c > 0 {
                     let at = CellAddress(row: anchor.row + r, col: anchor.col + c)

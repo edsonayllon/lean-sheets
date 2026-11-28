@@ -40,9 +40,11 @@ protocol GridViewDelegate: AnyObject {
     @discardableResult
     func grid(_ grid: GridView, commit changes: [CellAddress: String], actionName: String) -> Bool
     /// Paste and Fill: copies put in cells, some of them array formulas (by the cell each lands in).
-    func grid(_ grid: GridView, paste changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], cut: Bool, actionName: String) -> Bool
+    func grid(_ grid: GridView, paste changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], actionName: String) -> Bool
     /// Cut cells pasted in the same workbook: move them, and the formulas that point at them.
     func grid(_ grid: GridView, moveCells cells: [[String]], arrays: [Workbook.ArrayCopy], from block: CellRange, sheet: Int, to: CellAddress) -> Bool
+    /// Typing was about to start in a cell that can't take it: part of the array formula in `range`.
+    func grid(_ grid: GridView, refused range: CellRange)
     func grid(_ grid: GridView, editingTextDidChange text: String?)
     func gridContextMenu(_ grid: GridView) -> NSMenu?
     func gridDidChangeGeometry(_ grid: GridView)
@@ -667,6 +669,12 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
 
     func beginEditing(initial: String?, byTyping: Bool = false) {
         guard editor == nil else { return }
+        // Only the first cell of an array formula's range can be typed in. Said before the typing, not after
+        // it, when what was typed would be lost.
+        if let range = workbook.arrayFormulaRange(sheet: sheet, active), range.start != active {
+            delegate?.grid(self, refused: range)
+            return
+        }
         if mode != .cells { mode = .cells; extent = active; updateSelectionLayers(animated: false) }
         scrollToCell(active)
         let field = CellEditor(frame: .zero)
@@ -785,7 +793,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
     /// formulas where they're pasted.
     private func clipboard(cut: Bool) -> (text: String, payload: [String: Any]) {
         let s = usedSelection
-        let copied = workbook.copiedCells(sheet: sheet, s)
+        let copied = workbook.copiedCells(sheet: sheet, s, cut: cut)
         var shown: [String] = []
         for r in s.rows {
             let rowShown = s.cols.map { workbook.display(sheet: sheet, CellAddress(row: r, col: $0)).text }
@@ -832,8 +840,8 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
             block = cells
             copies = (obj["arrays"] as? [Any] ?? []).compactMap { Workbook.ArrayCopy(plist: $0) }
             if obj["doc"] as? String != workbook.identifier {
-                // The mark on a formula that spills means something only in the workbook it came from.
-                for i in copies.indices { copies[i].spill = nil }
+                // Its array formulas read this workbook's cells now, so they're worked out here.
+                copies = copies.map(\.inAnotherWorkbook)
                 // Its formulas may use functions this workbook has never seen: they keep the prefixes they had.
                 workbook.rememberFunctionPrefixes(obj["prefixes"] as? [String: String] ?? [:])
             }
@@ -900,8 +908,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                 }
             }
         }
-        // A cut that couldn't be moved keeps the results its array formulas showed; a copy is worked out.
-        guard delegate?.grid(self, paste: changes, arrays: arrays, cut: cutBlock != nil, actionName: "Paste") == true else { return }
+        guard delegate?.grid(self, paste: changes, arrays: arrays, actionName: "Paste") == true else { return }
         select(s.start, animated: false, scroll: false)
         select(CellAddress(row: s.start.row + rows - 1, col: s.start.col + cols - 1), extend: true, animated: true, scroll: false)
     }
@@ -932,7 +939,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                 copy(CellAddress(row: r, col: s.start.col), to: ((s.start.col + 1)...s.end.col).map { CellAddress(row: r, col: $0) })
             }
         }
-        if !changes.isEmpty { _ = delegate?.grid(self, paste: changes, arrays: arrays, cut: false, actionName: down ? "Fill Down" : "Fill Right") }
+        if !changes.isEmpty { _ = delegate?.grid(self, paste: changes, arrays: arrays, actionName: down ? "Fill Down" : "Fill Right") }
     }
 
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {

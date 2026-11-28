@@ -47,7 +47,7 @@ final class ArrayEditsTests: XCTestCase {
 
     /// Cuts `block` (clearing it, as the app does) and pastes it at `to`.
     func cutPaste(_ w: Workbook, _ block: CellRange, to: String) {
-        let cut = w.copiedCells(sheet: 1, block)
+        let cut = w.copiedCells(sheet: 1, block, cut: true)
         w.setInputs(sheet: 1, Dictionary(uniqueKeysWithValues: cells(block).map { ($0, "") }))
         w.moveCells(cut.cells, arrays: cut.arrays, from: block, sheet: 1, to: a(to), sheet: 1)
     }
@@ -92,6 +92,15 @@ final class ArrayEditsTests: XCTestCase {
                 self.type(w, ["A2": "4"])  // F6 was cut showing 50 and shows 20 again
                 return (w, self.r("F5:F7"))
             }),
+            ("pasted, with a result that was empty when it was copied", {
+                // The formula reads A and B as `products` does. A2 is blank at the copy, so the second result
+                // is "", and 10 afterwards.
+                let w = try self.book(self.over("IF($A$1:$A$3=\"\",\"\",$A$1:$A$3*$B$1:$B$3)", ["6", "20", "42"]))
+                self.type(w, ["A2": ""])
+                self.copyPaste(w, self.r("D5:D7"), to: "F5")
+                self.type(w, ["A2": "10"])
+                return (w, self.r("F5:F7"))
+            }),
             ("moved, keeping its results", {
                 let w = try self.book(self.kept)
                 self.cutPaste(w, self.r("D5:D7"), to: "F5")
@@ -120,11 +129,14 @@ final class ArrayEditsTests: XCTestCase {
     func testNoEditChangesPartOfAnyKindOfRange() throws {
         for (name, make) in ranges {
             // Each edit starts from a fresh workbook, and says whether it went through.
-            func refused(_ edit: String, _ body: (Workbook, CellRange, [CellAddress]) -> Bool) throws {
+            func refused(_ edit: String, _ body: (Workbook, CellRange, [CellAddress]) -> CellRange?) throws {
                 let (w, range) = try make()
                 let at = cells(range)
                 let before = (values: at.map { w.value(sheet: 1, $0) }, sheets: w.sheets, edits: w.editCount, xml: try sheet2(w))
-                XCTAssertFalse(body(w, range, at), "\(name), \(edit)")
+                // It says which range stopped it. A pasted range has the one it was copied from in the same rows,
+                // which stops a sort or a deleted row first.
+                let stopped = body(w, range, at)
+                XCTAssertTrue(stopped == range || (name.hasPrefix("pasted") && stopped == self.r("D5:D7")), "\(name), \(edit): \(String(describing: stopped))")
                 XCTAssertEqual(w.sheets, before.sheets, "\(name), \(edit)")
                 XCTAssertEqual(w.editCount, before.edits, "\(name), \(edit)")
                 XCTAssertEqual(try sheet2(w), before.xml, "\(name), \(edit)")
@@ -173,7 +185,7 @@ final class ArrayEditsTests: XCTestCase {
             let keeps = name.contains("keeping")
 
             try run("cleared") { w, _, at, _ in
-                XCTAssertTrue(w.setInputs(sheet: 1, Dictionary(uniqueKeysWithValues: at.map { ($0, "") })), name)
+                XCTAssertNil(w.setInputs(sheet: 1, Dictionary(uniqueKeysWithValues: at.map { ($0, "") })), name)
                 XCTAssertFalse(w.coversArrayFormulas(sheet: 1, at), name)
                 return at.map { ($0, .empty) }
             }
@@ -183,29 +195,29 @@ final class ArrayEditsTests: XCTestCase {
                 return [(at[0], .number(1)), (at[1], .number(5)), (at[2], .empty)]
             }
             try run("pasted over") { w, _, at, _ in
-                XCTAssertTrue(w.paste(sheet: 1, [at[0]: "1", at[1]: "=2", at[2]: "3", down(at[2], 1): "4"]), name)
+                XCTAssertNil(w.paste(sheet: 1, [at[0]: "1", at[1]: "=2", at[2]: "3", down(at[2], 1): "4"]), name)
                 XCTAssertFalse(w.coversArrayFormulas(sheet: 1, at), name)
                 return [(at[0], .number(1)), (at[1], .number(2)), (at[2], .number(3))]
             }
             try run("cut cells moved onto it") { w, _, at, _ in
-                XCTAssertTrue(w.moveCells([["x"], ["y"], ["z"]], from: self.r("J1:J3"), sheet: 1, to: at[0], sheet: 1), name)
+                XCTAssertNil(w.moveCells([["x"], ["y"], ["z"]], from: self.r("J1:J3"), sheet: 1, to: at[0], sheet: 1), name)
                 return [(at[0], .text("x")), (at[1], .text("y")), (at[2], .text("z"))]
             }
             try run("its rows deleted") { w, _, at, _ in
-                XCTAssertTrue(w.deleteRows(sheet: 1, at: at[0].row, count: 3), name)
+                XCTAssertNil(w.deleteRows(sheet: 1, at: at[0].row, count: 3), name)
                 XCTAssertFalse(w.coversArrayFormulas(sheet: 1, at), name)
                 return at.map { ($0, .empty) }
             }
             try run("rows inserted above it") { w, _, at, before in
-                XCTAssertTrue(w.insertRows(sheet: 1, at: at[0].row, count: 2), name)
+                XCTAssertNil(w.insertRows(sheet: 1, at: at[0].row, count: 2), name)
                 return [(at[0], .empty), (at[1], .empty)] + zip(at, before).map { (down($0, 2), $1) }
             }
             try run("a row inserted below it") { w, _, at, before in
-                XCTAssertTrue(w.insertRows(sheet: 1, at: at[2].row + 1, count: 1), name)
+                XCTAssertNil(w.insertRows(sheet: 1, at: at[2].row + 1, count: 1), name)
                 return Array(zip(at, before))
             }
             try run("the rows above it sorted") { w, _, at, before in
-                XCTAssertTrue(w.sortRows(sheet: 1, rows: 0..<3, by: 1, ascending: false), name)
+                XCTAssertNil(w.sortRows(sheet: 1, rows: 0..<3, by: 1, ascending: false), name)
                 // Its formula reads rows 1 to 3 wherever their numbers went; one that keeps its results doesn't.
                 let sorted = keeps ? before : name == "moved" ? self.numbers(42, 20, 6) : self.numbers(42, 50, 6)
                 return Array(zip(at, sorted))
@@ -220,7 +232,7 @@ final class ArrayEditsTests: XCTestCase {
                 return Array(zip(at, before)) + (keeps ? [(self.a("H10"), .error("#NAME?"))] : Array(zip(self.cells("H10:H12"), before)))
             }
             try run("a formula typed over its formula") { w, _, at, _ in
-                XCTAssertTrue(w.setInputs(sheet: 1, [at[0]: "=$B$1:$B$3*2"]), name)
+                XCTAssertNil(w.setInputs(sheet: 1, [at[0]: "=$B$1:$B$3*2"]), name)
                 return Array(zip(at, self.numbers(6, 10, 14)))
             }
             try run("Replace All of what a later cell shows") { w, _, at, before in
@@ -280,15 +292,17 @@ final class ArrayEditsTests: XCTestCase {
 
     // MARK: A formula typed over an array formula
 
-    func testAFormulaTypedOverAnArrayWithAnEmptyCellGoesOnInItsOwnCell() throws {
-        // D6 is "" in the file, so the array keeps the file's results. A new formula is worked out here, and
-        // the empty cell couldn't show its result, so the range isn't saved for Excel to fill.
-        let w = try book("<row r=\"5\"><c r=\"D5\"><f t=\"array\" ref=\"D5:D7\">IF(A1:A3&lt;&gt;4,A1:A3,\"\")</f><v>2</v></c></row>"
+    func testAFormulaTypedOverAnArrayWithABlankCellFillsTheBlankToo() throws {
+        // D6 is "" in the file, so the array keeps the file's results. A new formula is worked out here, for
+        // every cell of the range, the blank one and one the file left out (D8) included.
+        let w = try book("<row r=\"5\"><c r=\"D5\"><f t=\"array\" ref=\"D5:D8\">IF(A1:A4&lt;&gt;4,A1:A4,\"\")</f><v>2</v></c></row>"
             + "<row r=\"6\"><c r=\"D6\" t=\"str\"><v></v></c></row><row r=\"7\"><c r=\"D7\"><v>6</v></c></row>")
-        type(w, ["D5": "=A1:A3*2"])
-        XCTAssertEqual(values(w, "D5:D7"), [.number(4), .empty, .number(6)])
-        XCTAssertTrue(try sheet2(w).contains("<f t=\"array\" ref=\"D5\">A1:A3*2</f>"))
-        XCTAssertEqual(values(try Workbook.open(xlsx: w.xlsxData()), "D5:D7"), [.number(4), .empty, .number(6)])
+        XCTAssertEqual(w.sheets[1].xlsx?.cells[a("D5")]?.arrayLive, false)
+        type(w, ["D5": "=A1:A4*2"])
+        XCTAssertEqual(values(w, "D5:D8"), numbers(4, 8, 12, 0))
+        XCTAssertEqual(w.setInputs(sheet: 1, [a("D6"): "1"]), r("D5:D8"))
+        XCTAssertTrue(try sheet2(w).contains("<f t=\"array\" ref=\"D5:D8\">A1:A4*2</f>"))
+        XCTAssertEqual(values(try Workbook.open(xlsx: w.xlsxData()), "D5:D8"), numbers(4, 8, 12, 0))
     }
 
 }

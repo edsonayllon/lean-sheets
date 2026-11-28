@@ -23,7 +23,7 @@ final class ReviewFix3Tests: XCTestCase {
     func cutPaste(_ w: Workbook, _ block: String, to: String) {
         let p = block.split(separator: ":")
         let r = CellRange(CellAddress(p[0])!, CellAddress(p[p.count - 1])!)
-        let cut = w.copiedCells(sheet: 1, r)
+        let cut = w.copiedCells(sheet: 1, r, cut: true)
         var clear: [CellAddress: String] = [:]
         for row in r.rows { for c in r.cols { clear[CellAddress(row: row, col: c)] = "" } }
         w.setInputs(sheet: 1, clear)
@@ -53,6 +53,10 @@ final class ReviewFix3Tests: XCTestCase {
         let xml = try sheet2(w)
         XCTAssertTrue(xml.contains("<c r=\"A6\"><f t=\"array\" ref=\"A6\" aca=\"1\" ca=\"1\">SUM(A2:A4*B2:B4)</f><v>68</v></c>"), xml)
         XCTAssertTrue(xml.contains("<c r=\"B6\"><f ca=\"1\">A2+A3</f><v>6</v></c>"), xml)
+        // Nothing else on an <f> goes along: a data table's attributes don't belong on a formula typed over it.
+        let table = try book("<row r=\"5\"><c r=\"E5\"><f t=\"dataTable\" ref=\"E5:E6\" dt2D=\"0\" dtr=\"0\" r1=\"A1\"/><v>3</v></c></row>")
+        table.setInput(sheet: 1, a("E5"), "=A1*2")
+        XCTAssertTrue(try sheet2(table).contains("<c r=\"E5\"><f>A1*2</f><v>4</v></c>"))
     }
 
     func testAResultThatDiffersOnlyInItsLastDigitsIsNotAChange() throws {
@@ -185,10 +189,10 @@ final class ReviewFix3Tests: XCTestCase {
         // Excel refuses it too. Saved as D5:D7 with a row gone, the range would take in the 99 that moved up.
         let w = try book(range + "<row r=\"8\"><c r=\"D8\"><v>99</v></c></row>")
         let before = try sheet2(w)
-        XCTAssertFalse(w.deleteRows(sheet: 1, at: 5, count: 1))  // row 6, the middle of D5:D7
+        XCTAssertNotNil(w.deleteRows(sheet: 1, at: 5, count: 1))  // row 6, the middle of D5:D7
         XCTAssertEqual(try sheet2(w), before)
         // All its rows at once is fine.
-        XCTAssertTrue(w.deleteRows(sheet: 1, at: 4, count: 3))
+        XCTAssertNil(w.deleteRows(sheet: 1, at: 4, count: 3))
         XCTAssertEqual(w.value(sheet: 1, a("D5")), .number(99))
         XCTAssertFalse(try sheet2(w).contains("t=\"array\""))
     }
