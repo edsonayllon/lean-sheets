@@ -237,7 +237,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
     private func applyColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             rangeLayer.backgroundColor = Theme.selectionFill.cgColor
-            rangeLayer.borderColor = Theme.accent.withAlphaComponent(0.55).cgColor
+            rangeLayer.borderColor = Theme.selectionBorder.cgColor
             cursorLayer.borderColor = Theme.accent.cgColor
         }
     }
@@ -409,6 +409,12 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         var r = rect(for: a)
         // Keep a little air around the cell, and stay clear of the sticky header row.
         r = r.insetBy(dx: -8, dy: -(rowHeight * (headerRow ? 1.5 : 0.5)))
+        // Near the top, go all the way up. Stopping half a row short would leave the title row cut in half under
+        // the column letters, at the one offset where it isn't pinned yet.
+        if headerRow, r.minY > 0, r.minY <= rowHeight * 0.5 {
+            r.size.height += r.minY
+            r.origin.y = 0
+        }
         scrollToVisible(r)
     }
 
@@ -465,7 +471,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
             for r in rects {
                 let glow = CALayer()
                 glow.frame = r.insetBy(dx: 1, dy: 1)
-                glow.backgroundColor = Theme.accent.withAlphaComponent(0.28).cgColor
+                glow.backgroundColor = Theme.selectionStrong.cgColor
                 glow.cornerRadius = 2
                 glow.zPosition = 5
                 glow.opacity = 0

@@ -23,7 +23,8 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
 
     private var refField: NSTextField { content.formulaBar.ref }
     private var formulaField: NSTextField { content.formulaBar.field }
-    private weak var searchField: NSSearchField?
+    private weak var findField: FindField?
+    private var searchField: NSTextField? { findField?.field }
     private var query = ""
 
     init(document: SheetDocument) {
@@ -47,7 +48,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         toolbar.autosavesConfiguration = false
         window.toolbar = toolbar
 
-        refField.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        refField.font = Theme.refFont
         refField.textColor = Theme.secondaryText
         refField.alignment = .center
         refField.lineBreakMode = .byTruncatingMiddle
@@ -247,7 +248,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
                 findNext(nil)
                 return true
             case #selector(NSResponder.cancelOperation(_:)):
-                searchField?.stringValue = ""
+                findField?.text = ""
                 query = ""
                 updateMatches()
                 updateStatus()
@@ -279,11 +280,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     }
 
     @objc func focusSearch(_ sender: Any?) {
-        if let field = searchField {
-            window?.makeFirstResponder(field)
-        } else if let item = window?.toolbar?.items.first(where: { $0.itemIdentifier == .search }) as? NSSearchToolbarItem {
-            item.beginSearchInteraction()
-        }
+        if let field = searchField { window?.makeFirstResponder(field) }
     }
 
     @objc func findNext(_ sender: Any?) { find(backwards: false) }
@@ -293,7 +290,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         let text = workbook.display(sheet: sheetIndex, grid.active).text
         guard !text.isEmpty else { return }
         query = text
-        searchField?.stringValue = text
+        findField?.text = text
         updateMatches()
         updateStatus()
     }
@@ -373,7 +370,8 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             }
             func f(_ n: Double) -> String { NumberFormat.format(n, code: abs(n) >= 1e15 ? "0.00E+00" : "#,##0.##########") }
             if count > 0 {
-                content.bottomBar.setStatus("Sum \(f(sum))    Average \(f(sum / Double(count)))    Min \(f(lo))    Max \(f(hi))    Count \(filled)")
+                content.bottomBar.setFigures([("Sum", f(sum)), ("Average", f(sum / Double(count))), ("Min", f(lo)), ("Max", f(hi)),
+                                              ("Count", String(filled))])
             } else {
                 content.bottomBar.setStatus(filled == 0 ? "Empty" : "Count \(filled)")
             }
@@ -632,9 +630,10 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             let sort = pullDown(symbol: "arrow.up.arrow.down", label: "Sort", toolTip: "Sort rows by the selected column",
                                 items: [("Sort A to Z (smallest first)", #selector(sortAscending(_:))),
                                         ("Sort Z to A (largest first)", #selector(sortDescending(_:)))])
-            let stack = NSStackView(views: [insert, sort])
-            stack.spacing = 4
-            stack.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+            // Each button has a plate that shows under the pointer, 4 pt inside the capsule.
+            let stack = NSStackView(views: [HoverPlate(around: insert), HoverPlate(around: sort)])
+            stack.spacing = 0
+            stack.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
             let capsule = SheetContentView.makeGlass(around: stack, cornerRadius: 16)
             capsule.translatesAutoresizingMaskIntoConstraints = false
             capsule.heightAnchor.constraint(equalToConstant: 32).isActive = true
@@ -671,12 +670,37 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             item.showsIndicator = true
             return item
         case .search:
-            let item = NSSearchToolbarItem(itemIdentifier: id)
+            // Find sits in a glass capsule of its own, the same height and shape as the tools beside it. The
+            // system's search item has no visible field under the transparent titlebar.
+            let find = FindField(placeholder: "Find")
+            find.field.delegate = self
+            find.onClear = { [weak self] in
+                self?.query = ""
+                self?.updateMatches()
+                self?.updateStatus()
+            }
+            let capsule = SheetContentView.makeGlass(around: find, cornerRadius: 16)
+            capsule.translatesAutoresizingMaskIntoConstraints = false
+            find.translatesAutoresizingMaskIntoConstraints = false
+            // 240 pt wide when there's room, narrowing to 120 in a small window so it stays in the toolbar.
+            let preferred = capsule.widthAnchor.constraint(equalToConstant: 240)
+            preferred.priority = .defaultLow
+            NSLayoutConstraint.activate([
+                capsule.heightAnchor.constraint(equalToConstant: 32),
+                capsule.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
+                capsule.widthAnchor.constraint(lessThanOrEqualToConstant: 240),
+                preferred,
+                find.leadingAnchor.constraint(equalTo: capsule.leadingAnchor),
+                find.trailingAnchor.constraint(equalTo: capsule.trailingAnchor),
+                find.topAnchor.constraint(equalTo: capsule.topAnchor),
+                find.bottomAnchor.constraint(equalTo: capsule.bottomAnchor),
+            ])
+            let item = NSToolbarItem(itemIdentifier: id)
             item.label = "Find"
-            item.searchField.placeholderString = "Find"
-            item.searchField.delegate = self
-            item.preferredWidthForSearchField = 180
-            searchField = item.searchField
+            item.view = capsule
+            // Find is reached from the keyboard, so it's the last thing to leave a crowded toolbar.
+            item.visibilityPriority = .high
+            findField = find
             return item
         default:
             return nil

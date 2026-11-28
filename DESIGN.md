@@ -48,7 +48,8 @@ Living water is moving water. Alive means the sheet responds the moment someone 
   glows briefly and fades. The sheet tab's highlight slides to the chosen sheet.
 - **Everything is live.** Formulas recalculate as soon as a cell changes. Select cells and their sum, average,
   minimum and maximum appear in the bottom bar. Matches light up while a search is still being typed.
-- **The sheet notices you.** Hovering lights the row and its column letter. The title row slides in once it scrolls
+- **The sheet notices you.** Hovering lights the row and its column letter. A toolbar button or a sheet tab shows
+  a soft plate under the pointer, and a deeper one while its menu is open. The title row slides in once it scrolls
   off the top. The editor grows as you type a long entry.
 - **Motion never delays input.** There are three speeds (0.12 s to follow the hand, 0.24 s for things appearing,
   0.7 s for an afterglow), and typing never waits for an animation.
@@ -91,9 +92,11 @@ time, and the app itself is light to carry.
   digits so columns of figures line up. Errors are red. Spreadsheet number formats from .xlsx files ($1,200.00,
   15%, 2026-11-27) are shown as Excel would show them.
 - **Glass where light can pass.** The controls that float above the sheet (the toolbar, and the bar of sheet tabs
-  and live figures) sit on Apple's Liquid Glass, so the data shows through them and the sheet runs to the
-  window's edge. On macOS before 26 they use the system's translucent material. Cells and headers are never glass,
-  because figures need a solid ground to read crisply.
+  and live figures) sit on Apple's Liquid Glass, so the sheet runs under them to the window's edge. On macOS
+  before 26 they use the system's translucent material. The glass along the top fades back to solid as it rises:
+  clear just above the cells, where the data slides under it, and the window's own colour at the top edge, so the
+  title rests on steady ground. Cells and headers are never glass, because figures need a solid ground to read
+  crisply.
 - **Nothing hidden in the dark.** It's open source, uses plain open formats, and has no telemetry.
 - **Light to carry.** About 1 MB on disk, where the app it replaces took hundreds.
 - **At home in light and dark.** Every colour is a system colour, so it follows the Mac's appearance.
@@ -105,10 +108,19 @@ It's defined in `Sources/LeanSheets/Theme.swift`.
 
 - **Spacing** in multiples of 4 pt: 24 pt rows and headers, 8 pt cell padding, a 32 pt bottom bar.
 - **Type:** the system font with monospaced digits. Cells are 13 pt, headers 11 pt medium, and the title row is
-  semibold.
-- **Colour roles:** canvas, chrome, grid line, text, secondary text, error, and one accent.
+  semibold. The bars are 12 pt, and weight sets the rank there: regular for figures, medium for sheet tabs,
+  semibold for the cell reference.
+- **Colour roles:** canvas, chrome, grid line, header rule, text, secondary text, error, and one accent.
+- **Two rules.** The lines between cells are the faintest thing on the sheet, so the data is read before the grid.
+  The rule where the headers and the pinned title row end is about twice as strong.
+- **The accent at three strengths:** a soft wash on what's selected (cells and their headers alike), a stronger
+  one for a whole row or column, the chosen sheet tab and a cell that just changed, and a line around the range.
+- **Figures before labels.** In the bottom bar the numbers are in the text colour and their labels (Sum, Average)
+  in the secondary one.
 - **Motion:** three durations, all easing out.
-- **Surfaces:** solid for content, glass for floating controls.
+- **Surfaces:** solid for content, glass for floating controls. The floating controls share one shape, a 32 pt
+  capsule: the table tools, the Find field and the bottom bar. A plate inside one sits 4 pt in, so its ends are
+  concentric with the capsule's.
 
 ## The icon
 

@@ -19,8 +19,12 @@ final class SheetContentView: NSView {
     let bottomBar = BottomBar()
     /// The cell reference and the formula field, full width under the toolbar.
     let formulaBar = FormulaBar()
-    /// Translucent ground behind the toolbar, formula bar and column letters. The sheet scrolls under it.
+    /// Translucent ground behind the toolbar, formula bar and column letters. The sheet scrolls under it, and
+    /// `topFade` turns it solid again towards the top.
     private let topSurface: NSView = SheetContentView.makeEdgeSurface()
+    /// Fades the top glass back to solid chrome towards the window's top edge, so the sheet shows through the
+    /// column letters and is gone by the toolbar.
+    private let topFade = TopFadeView()
     /// The same ground behind the row numbers, which the sheet scrolls under sideways.
     private let sideSurface: NSView = SheetContentView.makeEdgeSurface()
 
@@ -76,7 +80,7 @@ final class SheetContentView: NSView {
         scrollView.drawsBackground = true
         scrollView.backgroundColor = Theme.canvas
         scrollView.contentView.postsBoundsChangedNotifications = true
-        for v in [scrollView, topSurface, sideSurface, formulaBar, columnHeader, rowHeader, corner, sticky, barSurface] as [NSView] { addSubview(v) }
+        for v in [scrollView, topSurface, topFade, sideSurface, formulaBar, columnHeader, rowHeader, corner, sticky, barSurface] as [NSView] { addSubview(v) }
         // The sheet runs under the floating bar; the last rows can still scroll clear of it.
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: SheetContentView.barClearance, right: 0)
@@ -106,6 +110,8 @@ final class SheetContentView: NSView {
         let hh = headerHeight, rw = rowHeaderWidth, bar = Theme.bottomBarHeight
         let gridTop = top + fb + hh
         topSurface.frame = NSRect(x: 0, y: 0, width: w, height: gridTop)
+        // The column letters keep clear glass; the fade starts above them.
+        topFade.frame = NSRect(x: 0, y: 0, width: w, height: gridTop - hh)
         formulaBar.frame = NSRect(x: 0, y: top, width: w, height: fb)
         corner.frame = NSRect(x: 0, y: top + fb, width: rw, height: hh)
         columnHeader.frame = NSRect(x: rw, y: top + fb, width: w - rw, height: hh)
@@ -175,6 +181,39 @@ final class SheetContentView: NSView {
     }
 }
 
+// MARK: - Top fade
+
+/// A wash of the window's own colour over the top glass: solid at the window's top edge, clear at its lower edge.
+/// It eases in and out so no line shows where it starts or ends.
+final class TopFadeView: NSView {
+    /// Opacity from the top edge down to the lower edge, evenly spaced (a smoothstep curve).
+    private static let alphas: [CGFloat] = [1, 0.9, 0.65, 0.35, 0.1, 0]
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // Resolved here, in the view's current appearance. The clear end is the same colour at zero alpha, because
+        // fading to transparent black would grey the middle of the ramp.
+        let chrome = Theme.chrome.usingColorSpace(.sRGB) ?? Theme.chrome
+        let colors = TopFadeView.alphas.map { chrome.withAlphaComponent($0) }
+        var stops = (0..<colors.count).map { CGFloat($0) / CGFloat(colors.count - 1) }
+        guard let gradient = NSGradient(colors: colors, atLocations: &stops, colorSpace: .sRGB) else { return }
+        gradient.draw(from: NSPoint(x: 0, y: 0), to: NSPoint(x: 0, y: bounds.height), options: [])
+    }
+}
+
 // MARK: - Headers
 
 class HeaderBase: NSView {
@@ -212,7 +251,7 @@ final class ColumnHeaderView: HeaderBase {
             let selected = sel.cols.contains(c)
             let whole = grid.selectionMode == .columns || grid.selectionMode == .all
             if selected {
-                (whole ? Theme.accent.withAlphaComponent(0.28) : Theme.headerSelected).setFill()
+                (whole ? Theme.selectionStrong : Theme.headerSelected).setFill()
                 r.fill()
             } else if grid.hovered?.col == c {
                 Theme.hover.setFill()
@@ -316,7 +355,7 @@ final class RowHeaderView: HeaderBase {
             let selected = sel.rows.contains(r)
             let whole = grid.selectionMode == .rows || grid.selectionMode == .all
             if selected {
-                (whole ? Theme.accent.withAlphaComponent(0.28) : Theme.headerSelected).setFill()
+                (whole ? Theme.selectionStrong : Theme.headerSelected).setFill()
                 rect.fill()
             } else if grid.hovered?.row == r {
                 Theme.hover.setFill()
@@ -373,15 +412,17 @@ final class RowHeaderView: HeaderBase {
 final class CornerView: HeaderBase {
     override func draw(_ dirtyRect: NSRect) {
         if grid.selectionMode == .all {
-            Theme.accent.withAlphaComponent(0.28).setFill()
+            Theme.selectionStrong.setFill()
             bounds.fill()
         }
-        // A small corner mark: click here to select everything.
+        // A small corner mark: click here to select everything. It sits on the row numbers' right edge.
+        // It's centred in the header's height, and shrinks with the header when zoomed out.
         let mark = NSBezierPath()
-        let s: CGFloat = 8
-        mark.move(to: NSPoint(x: bounds.maxX - 6, y: bounds.maxY - 6 - s))
-        mark.line(to: NSPoint(x: bounds.maxX - 6, y: bounds.maxY - 6))
-        mark.line(to: NSPoint(x: bounds.maxX - 6 - s, y: bounds.maxY - 6))
+        let s = min(8, (bounds.height / 3).rounded()), inset: CGFloat = 8
+        let bottom = bounds.maxY - ((bounds.height - s) / 2).rounded()
+        mark.move(to: NSPoint(x: bounds.maxX - inset, y: bottom - s))
+        mark.line(to: NSPoint(x: bounds.maxX - inset, y: bottom))
+        mark.line(to: NSPoint(x: bounds.maxX - inset - s, y: bottom))
         mark.close()
         Theme.tertiaryText.setFill()
         mark.fill()
@@ -432,6 +473,9 @@ final class BottomBar: NSView {
     private var selected = 0
     private var tabFrames: [NSRect] = []
     private let pill = CALayer()
+    /// A fainter plate under the pointer, on a tab that isn't the chosen one.
+    private let hoverPill = CALayer()
+    private var hoveredTab: Int? { didSet { if hoveredTab != oldValue { layoutTabs(animated: false) } } }
     private var labels: [CATextLayer] = []
     private let status = NSTextField(labelWithString: "")
 
@@ -441,9 +485,11 @@ final class BottomBar: NSView {
         super.init(frame: frame)
         wantsLayer = true
         pill.cornerRadius = (Theme.bottomBarHeight - 8) / 2
+        hoverPill.cornerRadius = pill.cornerRadius
+        layer?.addSublayer(hoverPill)
         layer?.addSublayer(pill)
         status.font = Theme.barFont
-        status.textColor = Theme.secondaryText
+        status.textColor = Theme.text
         status.alignment = .right
         status.lineBreakMode = .byTruncatingHead
         status.wantsLayer = true
@@ -460,14 +506,28 @@ final class BottomBar: NSView {
         needsDisplay = true
     }
 
-    /// Changes the summary text with a short cross-fade.
-    func setStatus(_ text: String) {
-        guard text != status.stringValue else { return }
+    /// Changes the status line with a short cross-fade.
+    func setStatus(_ text: String) { setFigures([("", text)]) }
+
+    /// Shows labelled figures, such as Sum and Average. The figures are in the text colour and their labels in the
+    /// secondary one, so the numbers are what's read first.
+    func setFigures(_ figures: [(label: String, value: String)]) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .right
+        style.lineBreakMode = .byTruncatingHead
+        let line = NSMutableAttributedString()
+        for (i, f) in figures.enumerated() {
+            if i > 0 { line.append(NSAttributedString(string: "    ")) }
+            if !f.label.isEmpty { line.append(NSAttributedString(string: f.label + " ", attributes: [.foregroundColor: Theme.secondaryText])) }
+            line.append(NSAttributedString(string: f.value, attributes: [.foregroundColor: Theme.text]))
+        }
+        line.addAttributes([.font: Theme.barFont, .paragraphStyle: style], range: NSRange(location: 0, length: line.length))
+        guard line.string != status.stringValue else { return }
         let fade = CATransition()
         fade.type = .fade
         fade.duration = Theme.fast
         status.layer?.add(fade, forKey: "fade")
-        status.stringValue = text
+        status.attributedStringValue = line
     }
 
     override func layout() {
@@ -476,7 +536,7 @@ final class BottomBar: NSView {
     }
 
     private func layoutTabs(animated: Bool) {
-        let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        let font = Theme.tabFont
         var x: CGFloat = 4
         tabFrames = names.map { name in
             let w = ceil((name as NSString).size(withAttributes: [.font: font]).width) + 24
@@ -508,11 +568,14 @@ final class BottomBar: NSView {
         }
         while labels.count > names.count { labels.removeLast().removeFromSuperlayer() }
         let scale = window?.backingScaleFactor ?? 2
+        let hovered = hoveredTab.flatMap { $0 < tabFrames.count && $0 != selected ? $0 : nil }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            pill.backgroundColor = Theme.accent.withAlphaComponent(0.22).cgColor
+            pill.backgroundColor = Theme.selectionStrong.cgColor
+            hoverPill.backgroundColor = (hovered == nil ? NSColor.clear : Theme.controlHover).cgColor
+            if let hovered { hoverPill.frame = tabFrames[hovered] }
             for (i, l) in labels.enumerated() {
                 l.string = NSAttributedString(string: names[i], attributes: [
-                    .font: font, .foregroundColor: i == selected ? Theme.text : Theme.secondaryText])
+                    .font: font, .foregroundColor: i == selected || i == hovered ? Theme.text : Theme.secondaryText])
                 l.contentsScale = scale
                 let f = tabFrames[i]
                 l.frame = NSRect(x: f.minX, y: f.midY - 8, width: f.width, height: 16)
@@ -531,6 +594,21 @@ final class BottomBar: NSView {
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         if let i = tabFrames.firstIndex(where: { $0.contains(p) }), i != selected { onSelectSheet?(i) }
+    }
+
+    // A tab answers the pointer before it's clicked, as the toolbar's buttons do.
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],
+                                       owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseExited(with event: NSEvent) { hoveredTab = nil }
+    override func mouseMoved(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        hoveredTab = tabFrames.firstIndex { $0.contains(p) }
     }
 }
 
