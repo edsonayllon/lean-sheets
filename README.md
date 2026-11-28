@@ -86,9 +86,8 @@ rows apart are refused, with a message that says which cells the formula fills.
 - Where an array formula fills several cells, the cells after the first show their result in the formula bar, not
   the formula. A formula that spills (FILTER, SORT) is treated the same way as one entered over a fixed range:
   Lean Sheets doesn't grow or shrink the range, and it refuses typing in it where Excel would show #SPILL!.
-- A copy of a range that has an empty result in it is pasted as the formula in its first cell and the other
-  results as plain values. A new formula typed over an array formula whose range has a blank cell is left the
-  same way.
+- An array formula Lean Sheets can't work out (one with FILTER or SORT, say) that's cut and pasted into another
+  workbook shows #NAME? there until Excel opens the file. Within one workbook it keeps the results it showed.
 - Sheets can't be added, renamed or removed.
 - Inserting or deleting rows and columns updates formulas, merged cells, selections and conditional formatting
   ranges. It doesn't update defined names or chart ranges.
