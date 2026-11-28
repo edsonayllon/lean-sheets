@@ -1,0 +1,26 @@
+# Runs the engine's tests on Linux for every pull request (about 3-5 Linux minutes per run).
+# The Mac app itself isn't built here; macOS runners cost 10x, so that's the hand-run "Build Mac app" workflow.
+name: Tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: swift:6.1-noble
+    steps:
+      - uses: actions/checkout@v5
+        timeout-minutes: 2
+      - name: Install zlib headers
+        timeout-minutes: 3
+        run: apt-get update -qq && apt-get install -y -qq zlib1g-dev
+      - name: Test
+        timeout-minutes: 8
+        run: swift test
