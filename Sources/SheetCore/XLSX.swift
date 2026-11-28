@@ -409,6 +409,10 @@ enum XLSXWriter {
                 sheet.rows = book.sheets[i].rows.map { row in row.map { plain ? richInput(fromPlain: $0) : $0 } }
                 sheet.columnWidths = book.sheets[i].columnWidths
                 sheet.fontEdits = book.sheets[i].fontEdits
+                // Array formulas pasted into a new workbook.
+                for (a, cell) in book.sheets[i].xlsx?.cells ?? [:] where cell.array || cell.arrayMember != nil {
+                    sheet.xlsx?.cells[a] = cell
+                }
                 template.sheets[i] = sheet
             }
             template.columnsEdited = Set(book.sheets.indices)
@@ -524,7 +528,7 @@ enum XLSXWriter {
         let fontChanged = fontEdit.map { f in !(fileFont.map { f.looksLike($0) } ?? false) } ?? false
         // A cell inside a multi-cell array formula holds only a value: write the array's new value there.
         if let m = meta, m.arrayMember != nil, input == m.originalInput,
-           !Workbook.sameResult(book.value(sheet: index, a), m.originalValue) {
+           !m.fromFile || !Workbook.sameResult(book.value(sheet: index, a), m.originalValue) {
             let st = (fontChanged ? fontEdit.map { styles.style(base: m.style, font: $0) } : nil) ?? m.style
             let open = { (t: String?) in "<\(ns)c r=\"\(ref)\"" + (st.map { " s=\"\($0)\"" } ?? "") + (t.map { " t=\"\($0)\"" } ?? "") + ">" }
             switch book.value(sheet: index, a) {
@@ -536,13 +540,13 @@ enum XLSXWriter {
             }
         }
         // An array formula's XML names its own range, so it's only kept while the formula is where the file had
-        // it, reads what it did there and still has its range to itself. Once rows, columns or cells have moved
-        // it's written fresh.
+        // it, reads what it did there and still has the range it had there to itself. Once rows, columns or
+        // cells have moved it's written fresh.
         let reach = meta?.array == true ? book.arrayReach(sheet: index, a) : nil
         let arrayMoved = meta.map { m in
-            m.array && !(fileArray?.inner == m.inner && fileArray?.originalInput == input && reach == m.arrayExtent)
+            m.array && !(fileArray?.inner == m.inner && fileArray?.originalInput == input && reach == fileArray?.arrayExtent)
         } ?? false
-        if let m = meta, input == m.originalInput, !m.shared, !arrayMoved, !staleResult, !fontChanged {
+        if let m = meta, m.fromFile, input == m.originalInput, !m.shared, !arrayMoved, !staleResult, !fontChanged {
             let attrs = m.attrs.map { " \($0.name)=\"\(XMLScanner.escape($0.value, attribute: true))\"" }.joined()
             return m.inner.isEmpty ? "<\(ns)c r=\"\(ref)\"\(attrs)/>" : "<\(ns)c r=\"\(ref)\"\(attrs)>\(m.inner)</\(ns)c>"
         }

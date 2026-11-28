@@ -23,11 +23,11 @@ final class ReviewFix3Tests: XCTestCase {
     func cutPaste(_ w: Workbook, _ block: String, to: String) {
         let p = block.split(separator: ":")
         let r = CellRange(CellAddress(p[0])!, CellAddress(p[p.count - 1])!)
-        let cells = r.rows.map { row in r.cols.map { w.input(sheet: 1, CellAddress(row: row, col: $0)) } }
+        let cut = w.copiedCells(sheet: 1, r)
         var clear: [CellAddress: String] = [:]
         for row in r.rows { for c in r.cols { clear[CellAddress(row: row, col: c)] = "" } }
-        w.setInputs(sheet: 1, clear)
-        w.moveCells(cells, from: r, sheet: 1, to: a(to), sheet: 1)
+        w.setInputs(sheet: 1, w.withArrayResults(clear, sheet: 1))
+        w.moveCells(cut.cells, arrays: cut.arrays, from: r, sheet: 1, to: a(to), sheet: 1)
     }
 
     // MARK: Saving array formulas
