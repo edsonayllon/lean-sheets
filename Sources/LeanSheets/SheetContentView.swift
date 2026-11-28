@@ -20,9 +20,17 @@ final class SheetContentView: NSView {
     /// The cell reference and the formula field, full width under the toolbar.
     let formulaBar = FormulaBar()
     /// Translucent ground behind the toolbar, formula bar and column letters. The sheet scrolls under it.
-    private let topSurface: NSVisualEffectView = {
+    private let topSurface: NSView = {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.cornerRadius = 0
+            glass.contentView = NSView()
+            return glass
+        }
+        #endif
         let v = NSVisualEffectView()
-        v.material = .headerView
+        v.material = .titlebar
         v.blendingMode = .withinWindow
         v.state = .followsWindowActiveState
         return v
