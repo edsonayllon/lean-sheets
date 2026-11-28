@@ -41,7 +41,8 @@ final class SheetDocument: NSDocument {
 
     override func read(from url: URL, ofType typeName: String) throws {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        workbook = try SheetDocument.workbook(from: data, typeName: typeName, url: url)
+        // When restoring after a crash, `url` is the autosaved copy; name the sheet after the real file.
+        workbook = try SheetDocument.workbook(from: data, typeName: typeName, url: url, name: fileURL)
         currentSheet = 0
     }
 
@@ -49,8 +50,8 @@ final class SheetDocument: NSDocument {
         workbook = try SheetDocument.workbook(from: data, typeName: typeName, url: fileURL)
     }
 
-    static func workbook(from data: Data, typeName: String, url: URL?) throws -> Workbook {
-        let name = url?.deletingPathExtension().lastPathComponent ?? "Sheet1"
+    static func workbook(from data: Data, typeName: String, url: URL?, name nameURL: URL? = nil) throws -> Workbook {
+        let name = (nameURL ?? url)?.deletingPathExtension().lastPathComponent ?? "Sheet1"
         switch FileTypes.kind(of: typeName, url: url) {
         case FileTypes.xlsx:
             do {

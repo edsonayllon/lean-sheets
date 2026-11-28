@@ -17,6 +17,8 @@ final class SheetContentView: NSView {
     let corner = CornerView()
     let sticky = StickyRowView()
     let bottomBar = BottomBar()
+    /// The cell reference and the formula field, full width under the toolbar.
+    let formulaBar = FormulaBar()
     /// The see-through surface the bottom bar floats on: Liquid Glass on macOS 26 and later, the translucent
     /// material before that. Only floating controls get glass; cells and headers stay solid so figures read crisply.
     private lazy var barSurface: NSView = SheetContentView.makeGlass(around: bottomBar, cornerRadius: Theme.bottomBarHeight / 2)
@@ -54,7 +56,7 @@ final class SheetContentView: NSView {
         scrollView.drawsBackground = true
         scrollView.backgroundColor = Theme.canvas
         scrollView.contentView.postsBoundsChangedNotifications = true
-        for v in [scrollView, columnHeader, rowHeader, corner, sticky, barSurface] as [NSView] { addSubview(v) }
+        for v in [formulaBar, scrollView, columnHeader, rowHeader, corner, sticky, barSurface] as [NSView] { addSubview(v) }
         // The sheet runs under the floating bar; the last rows can still scroll clear of it.
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: SheetContentView.barClearance, right: 0)
@@ -79,11 +81,13 @@ final class SheetContentView: NSView {
     override func layout() {
         super.layout()
         let w = bounds.width, h = bounds.height
+        let fb = FormulaBar.height
+        formulaBar.frame = NSRect(x: 0, y: 0, width: w, height: fb)
         let hh = headerHeight, rw = rowHeaderWidth, bar = Theme.bottomBarHeight
-        corner.frame = NSRect(x: 0, y: 0, width: rw, height: hh)
-        columnHeader.frame = NSRect(x: rw, y: 0, width: w - rw, height: hh)
-        rowHeader.frame = NSRect(x: 0, y: hh, width: rw, height: h - hh)
-        scrollView.frame = NSRect(x: rw, y: hh, width: w - rw, height: h - hh)
+        corner.frame = NSRect(x: 0, y: fb, width: rw, height: hh)
+        columnHeader.frame = NSRect(x: rw, y: fb, width: w - rw, height: hh)
+        rowHeader.frame = NSRect(x: 0, y: fb + hh, width: rw, height: h - hh - fb)
+        scrollView.frame = NSRect(x: rw, y: fb + hh, width: w - rw, height: h - hh - fb)
         barSurface.frame = NSRect(x: 8, y: h - bar - 8, width: w - 16, height: bar)
         if !(barSurface is NSVisualEffectView) { bottomBar.frame = barSurface.bounds }
         layoutSticky()
@@ -92,7 +96,7 @@ final class SheetContentView: NSView {
 
     private func layoutSticky() {
         let clipWidth = scrollView.contentView.bounds.width
-        sticky.frame = NSRect(x: rowHeaderWidth, y: headerHeight, width: clipWidth, height: grid.rowHeight + 1)
+        sticky.frame = NSRect(x: rowHeaderWidth, y: FormulaBar.height + headerHeight, width: clipWidth, height: grid.rowHeight + 1)
     }
 
     var scrollOffset: NSPoint { scrollView.contentView.bounds.origin }
@@ -182,7 +186,7 @@ final class ColumnHeaderView: HeaderBase {
             let size = name.size(withAttributes: attrs)
             name.draw(at: NSPoint(x: x + (w - size.width) / 2, y: (bounds.height - size.height) / 2), withAttributes: attrs)
             Theme.gridLine.setFill()
-            NSRect(x: (x + w).rounded() - 1, y: 4, width: 1, height: bounds.height - 8).fill()
+            NSRect(x: (x + w).rounded() - 1, y: 0, width: 1, height: bounds.height).fill()
         }
         Theme.headerLine.setFill()
         NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
@@ -286,7 +290,7 @@ final class RowHeaderView: HeaderBase {
             let size = label.size(withAttributes: attrs)
             label.draw(at: NSPoint(x: bounds.width - size.width - 8, y: y + (rh - size.height) / 2), withAttributes: attrs)
             Theme.gridLine.setFill()
-            NSRect(x: 4, y: (y + rh).rounded() - 1, width: bounds.width - 8, height: 1).fill()
+            NSRect(x: 0, y: (y + rh).rounded() - 1, width: bounds.width, height: 1).fill()
         }
         Theme.headerLine.setFill()
         NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
@@ -477,5 +481,35 @@ final class BottomBar: NSView {
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         if let i = tabFrames.firstIndex(where: { $0.contains(p) }), i != selected { onSelectSheet?(i) }
+    }
+}
+
+final class FormulaBar: NSView {
+    static let height: CGFloat = 36
+    let ref = NSTextField(labelWithString: "A1")
+    let field = NSTextField()
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addSubview(ref)
+        addSubview(field)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        // The reference sits over the row numbers' column; the field runs to the window's edge.
+        let refWidth: CGFloat = 64
+        ref.frame = NSRect(x: 8, y: (bounds.height - 16) / 2, width: refWidth - 8, height: 16)
+        field.frame = NSRect(x: refWidth + 4, y: 6, width: bounds.width - refWidth - 12, height: bounds.height - 12)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        Theme.chrome.setFill()
+        bounds.fill()
+        Theme.headerLine.setFill()
+        NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
     }
 }

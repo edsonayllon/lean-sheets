@@ -19,8 +19,8 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     var workbook: Workbook { sheetDocument?.workbook ?? grid.workbook }
     private(set) var sheetIndex = 0
 
-    private let refField = NSTextField(labelWithString: "A1")
-    private let formulaField = NSTextField()
+    private var refField: NSTextField { content.formulaBar.ref }
+    private var formulaField: NSTextField { content.formulaBar.field }
     private weak var searchField: NSSearchField?
     private var query = ""
 
@@ -41,7 +41,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = true
-        toolbar.autosavesConfiguration = true
+        toolbar.autosavesConfiguration = false
         window.toolbar = toolbar
 
         refField.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
@@ -440,11 +440,11 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     // MARK: Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.cellRef, .formula, .insert, .sort, .search]
+        [.flexibleSpace, .insert, .sort, .search]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.cellRef, .formula, .insert, .sort, .search, .flexibleSpace, .space]
+        [.insert, .sort, .search, .flexibleSpace, .space]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -454,16 +454,19 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             item.label = "Cell"
             item.view = refField
             refField.translatesAutoresizingMaskIntoConstraints = false
-            refField.widthAnchor.constraint(equalToConstant: 72).isActive = true
+            refField.widthAnchor.constraint(equalToConstant: 56).isActive = true
             return item
         case .formula:
             let item = NSToolbarItem(itemIdentifier: id)
             item.label = "Formula"
             item.view = formulaField
             item.visibilityPriority = .high
+            // The formula field takes all the room the title leaves, so there's no dead gap.
+            item.minSize = NSSize(width: 200, height: 28)
+            item.maxSize = NSSize(width: 10000, height: 28)
             formulaField.translatesAutoresizingMaskIntoConstraints = false
             formulaField.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
-            formulaField.widthAnchor.constraint(lessThanOrEqualToConstant: 1400).isActive = true
+            formulaField.widthAnchor.constraint(lessThanOrEqualToConstant: 10000).isActive = true
             return item
         case .insert:
             let item = NSMenuToolbarItem(itemIdentifier: id)
