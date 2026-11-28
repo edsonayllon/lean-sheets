@@ -26,7 +26,7 @@ final class ReviewFix3Tests: XCTestCase {
         let cut = w.copiedCells(sheet: 1, r)
         var clear: [CellAddress: String] = [:]
         for row in r.rows { for c in r.cols { clear[CellAddress(row: row, col: c)] = "" } }
-        w.setInputs(sheet: 1, w.withArrayResults(clear, sheet: 1))
+        w.setInputs(sheet: 1, clear)
         w.moveCells(cut.cells, arrays: cut.arrays, from: r, sheet: 1, to: a(to), sheet: 1)
     }
 
@@ -152,9 +152,9 @@ final class ReviewFix3Tests: XCTestCase {
         XCTAssertTrue(w.sheets[1].xlsx!.cells[a("D5")]!.arrayLive)
         w.setInput(sheet: 1, a("A1"), "10")
         XCTAssertEqual(w.value(sheet: 1, a("D6")), .number(20))
-        XCTAssertEqual(Workbook.element([[.number(1), .number(2)]], 3, 1), .number(2))
-        XCTAssertEqual(Workbook.element([[.number(1)], [.number(2)]], 1, 5), .number(2))
-        XCTAssertEqual(Workbook.element([[.number(1)], [.number(2)]], 2, 0), .error("#N/A"))
+        XCTAssertEqual(Evaluator.element([[.number(1), .number(2)]], 3, 1), .number(2))
+        XCTAssertEqual(Evaluator.element([[.number(1)], [.number(2)]], 1, 5), .number(2))
+        XCTAssertEqual(Evaluator.element([[.number(1)], [.number(2)]], 2, 0), .error("#N/A"))
     }
 
     func testAnArrayWithABlankCellKeepsTheFileResultsAndTheBlankCell() throws {

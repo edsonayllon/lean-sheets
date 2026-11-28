@@ -56,17 +56,21 @@ struct Evaluator {
         }
     }
 
+    /// The value an array has at one position, as Excel stretches it: a single value fills every position, a
+    /// single row repeats down and a single column across, and positions past its edge are #N/A. It's the same
+    /// rule for an operand of a formula and for the cells of the range a result is shown in.
+    static func element(_ grid: [[CellValue]], _ r: Int, _ c: Int) -> CellValue {
+        let rr = grid.count == 1 ? 0 : r
+        guard rr < grid.count else { return .error("#N/A") }
+        let cc = grid[rr].count == 1 ? 0 : c
+        return cc < grid[rr].count ? grid[rr][cc] : .error("#N/A")
+    }
+
     /// Applies `f` element by element over grids, Excel-style: a single row or column stretches to fit, and
     /// positions past a smaller grid's edge are #N/A.
     func elementwise(_ grids: [[[CellValue]]], _ f: ([CellValue]) -> CellValue) -> [[CellValue]] {
         let rows = grids.map(\.count).max() ?? 1
         let cols = grids.map { $0.first?.count ?? 1 }.max() ?? 1
-        func at(_ g: [[CellValue]], _ r: Int, _ c: Int) -> CellValue {
-            let rr = g.count == 1 ? 0 : r
-            let row = rr < g.count ? g[rr] : []
-            let cc = row.count == 1 ? 0 : c
-            return cc < row.count ? row[cc] : .error("#N/A")
-        }
         var out: [[CellValue]] = []
         out.reserveCapacity(rows)
         for r in 0..<rows {
@@ -74,7 +78,7 @@ struct Evaluator {
             line.reserveCapacity(cols)
             for c in 0..<cols {
                 guard host.allowWork(1) else { return [[.empty]] }
-                line.append(f(grids.map { at($0, r, c) }))
+                line.append(f(grids.map { Evaluator.element($0, r, c) }))
             }
             out.append(line)
         }

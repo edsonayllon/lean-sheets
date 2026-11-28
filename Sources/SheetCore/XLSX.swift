@@ -205,7 +205,7 @@ enum XLSXReader {
     }
 
     static func textInput(_ t: String) -> String {
-        if case .text(let back) = CellInput.parse(t, rich: true), back == t { return t }
+        if case .text(let back) = CellInput.parse(t, rich: true), back == t, !Workbook.errorValues.contains(t) { return t }
         return "'" + t
     }
 
@@ -455,7 +455,7 @@ enum XLSXWriter {
             let leadingZero = digits.count > 1 && digits.hasPrefix("0") && !digits.hasPrefix("0.")
             return CSV.isPlainNumber(t) && !leadingZero ? s : "'" + s
         case .date, .bool, .percent: return s
-        case .text(let t): return t == s ? s : "'" + s
+        case .text(let t): return t == s && !Workbook.errorValues.contains(s) ? s : "'" + s
         }
     }
 
@@ -527,7 +527,7 @@ enum XLSXWriter {
         let fileFont = book.package?.font(style: meta?.style)
         let fontChanged = fontEdit.map { f in !(fileFont.map { f.looksLike($0) } ?? false) } ?? false
         // A cell inside a multi-cell array formula holds only a value: write the array's new value there.
-        if let m = meta, m.arrayMember != nil, input == m.originalInput,
+        if let m = meta, m.arrayMember != nil,
            !m.fromFile || !Workbook.sameResult(book.value(sheet: index, a), m.originalValue) {
             let st = (fontChanged ? fontEdit.map { styles.style(base: m.style, font: $0) } : nil) ?? m.style
             let open = { (t: String?) in "<\(ns)c r=\"\(ref)\"" + (st.map { " s=\"\($0)\"" } ?? "") + (t.map { " t=\"\($0)\"" } ?? "") + ">" }
@@ -564,6 +564,7 @@ enum XLSXWriter {
         let close = "</\(ns)c>"
         func number(_ n: Double) -> String { XLSXReader.plain(n) }
 
+        if Workbook.errorValues.contains(input) { return open("e") + "<\(ns)v>\(XMLScanner.escape(input))</\(ns)v>" + close }
         switch CellInput.parse(input, rich: true) {
         case .empty:
             return style.map { "<\(ns)c r=\"\(ref)\" s=\"\($0)\"/>" }
