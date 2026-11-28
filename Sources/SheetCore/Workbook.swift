@@ -155,6 +155,14 @@ public final class Workbook: FormulaHost {
     public private(set) var editCount = 0
     public var format: Format
     var package: XLSXPackage?
+    /// The prefix the file gave each function Lean Sheets doesn't know ("_xlfn." on XMATCH), by its name, so a
+    /// formula that's written again still has it. Without it Excel shows #NAME?.
+    public internal(set) var functionPrefixes: [String: String] = [:]
+
+    /// Learns the prefixes another workbook's functions had, for formulas pasted in from it.
+    public func rememberFunctionPrefixes(_ more: [String: String]) {
+        functionPrefixes.merge(more) { mine, _ in mine }
+    }
     public internal(set) var date1904 = false
     /// Sheets whose column widths or columns changed, so their <cols> is rewritten on save.
     var columnsEdited = Set<Int>()

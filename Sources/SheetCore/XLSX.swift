@@ -103,6 +103,7 @@ enum XLSXReader {
 
         let book = Workbook(sheets: sheets, format: .xlsx)
         book.package = package
+        book.functionPrefixes = package.functionPrefixes
         book.date1904 = date1904
         return book
     }
@@ -404,6 +405,7 @@ enum XLSXWriter {
         guard let package = book.package, book.sheets.allSatisfy({ $0.xlsx != nil }) else {
             // Not from an .xlsx (a CSV or a new sheet): start from a blank workbook with the same sheets.
             let template = try XLSXReader.read(blankPackage(sheetNames: book.sheets.map(\.name)))
+            template.functionPrefixes = book.functionPrefixes
             for i in book.sheets.indices {
                 var sheet = template.sheets[i]
                 let plain = book.format != .xlsx
@@ -596,7 +598,7 @@ enum XLSXWriter {
                 let range = CellRange(a, CellAddress(row: a.row + e.row, col: a.col + e.col))
                 fOpen = "<\(ns)f t=\"array\" ref=\"\(e == CellAddress(row: 0, col: 0) ? ref : range.description)\"\(kept)>"
             }
-            let f = fOpen + "\(XMLScanner.escape(Formula.toFile(body, prefixes: book.package?.functionPrefixes ?? [:])))</\(ns)f>"
+            let f = fOpen + "\(XMLScanner.escape(Formula.toFile(body, prefixes: book.functionPrefixes)))</\(ns)f>"
             switch book.value(sheet: index, a) {
             case .number(let n): return open() + f + "<\(ns)v>\(number(n))</\(ns)v>" + close
             case .text(let t): return open("str") + f + "<\(ns)v>\(XMLScanner.escape(t))</\(ns)v>" + close

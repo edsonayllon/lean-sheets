@@ -417,4 +417,22 @@ final class ArrayCellsTests: XCTestCase {
         XCTAssertTrue(try sheet2(w).contains("<c r=\"F8\" cm=\"1\"><f t=\"array\" ref=\"F8:F10\">NOTYET(A1:A3)</f><v>7</v></c>"))
         XCTAssertEqual(values(try reopened(w), "F8:F10"), [.number(7), .empty, .number(9)])
     }
+
+    func testAFormulaPastedFromAnotherWorkbookKeepsItsFunctionPrefixes() throws {
+        // XMATCH and NEWFUNC aren't functions Lean Sheets knows: only the file they came from says they need
+        // "_xlfn.". The app hands those prefixes over with the pasteboard.
+        let w = try book("<row r=\"5\"><c r=\"C5\"><f t=\"array\" ref=\"C5\">_xlfn.XMATCH(A1,A1:A3)+_xlfn.NEWFUNC(1)</f><v>1</v></c></row>")
+        XCTAssertEqual(w.functionPrefixes["XMATCH"], "_xlfn.")
+        let cut = w.copiedCells(sheet: 1, r("C5"))
+        w.setInputs(sheet: 1, [a("C5"): ""])
+        for other in [try book(""), Workbook.blank()] {
+            let sheet = other.sheets.count - 1
+            other.rememberFunctionPrefixes(w.functionPrefixes)
+            other.paste(sheet: sheet, [a("F8"): cut.cells[0][0]], arrays: [a("F8"): cut.arrays[0]], cut: true)
+            let name = "xl/worksheets/sheet\(sheet + 1).xml"
+            let xml = String(decoding: try Zip.read(other.xlsxData()).first { $0.name == name }!.data, as: UTF8.self)
+            XCTAssertTrue(xml.contains("<f t=\"array\" ref=\"F8\">_xlfn.XMATCH(A1,A1:A3)+_xlfn.NEWFUNC(1)</f><v>1</v>"), xml)
+        }
+    }
+
 }

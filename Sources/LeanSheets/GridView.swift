@@ -787,6 +787,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         }
         let payload: [String: Any] = ["row": s.start.row, "col": s.start.col, "cells": copied.cells,
                                       "arrays": copied.arrays.map(\.plist), "cut": cut,
+                                      "prefixes": workbook.functionPrefixes,
                                       "doc": workbook.identifier, "sheet": sheet, "edits": workbook.editCount]
         return (shown.joined(separator: "\n"), payload)
     }
@@ -824,8 +825,12 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
            let cells = obj["cells"] as? [[String]], let r = obj["row"] as? Int, let c = obj["col"] as? Int {
             block = cells
             copies = (obj["arrays"] as? [Any] ?? []).compactMap { Workbook.ArrayCopy(plist: $0) }
-            // The mark on a formula that spills means something only in the workbook it came from.
-            if obj["doc"] as? String != workbook.identifier { for i in copies.indices { copies[i].spill = nil } }
+            if obj["doc"] as? String != workbook.identifier {
+                // The mark on a formula that spills means something only in the workbook it came from.
+                for i in copies.indices { copies[i].spill = nil }
+                // Its formulas may use functions this workbook has never seen: they keep the prefixes they had.
+                workbook.rememberFunctionPrefixes(obj["prefixes"] as? [String: String] ?? [:])
+            }
             origin = CellAddress(row: r, col: c)
             isCut = obj["cut"] as? Bool == true
             // A cut from this workbook with nothing changed since: move the cells, like Excel.
