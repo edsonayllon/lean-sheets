@@ -5,35 +5,86 @@
 import AppKit
 
 let size: CGFloat = 1024
-let tile = NSRect(x: 100, y: 100, width: 824, height: 824)
+let tile = NSRect(x: 100, y: 100, width: 824, height: 824)  // the macOS icon grid's body
 
-func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> NSColor { NSColor(srgbRed: r, green: g, blue: b, alpha: 1) }
+func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> NSColor {
+    NSColor(srgbRed: r, green: g, blue: b, alpha: a)
+}
+
+// Five rows, the top one the title row; a narrow row-number column, then two wide columns.
+let rowH = tile.height / 5
+let columnLines = [tile.minX + 190, tile.minX + 190 + 317]
+let rowLines = (1..<5).map { tile.minY + CGFloat($0) * rowH }
+let line: CGFloat = 12
+
+// The water's surface: one wave, kept inside the second row so it never touches a grid line.
+let titleLine = rowLines.last!
+let level = titleLine - rowH * 0.5, amp = rowH * 0.34
+func surface(_ x: CGFloat) -> CGFloat { level + amp * sin((x - tile.minX) / tile.width * 2 * .pi + 0.6) }
 
 let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
     let shape = NSBezierPath(roundedRect: tile, xRadius: 185, yRadius: 185)
-    rgb(1.0, 0.97, 0.91).setFill()  // the sheet, warm as bread
+
+    // The standard macOS icon shadow, so it sits on the Dock like its neighbours.
+    NSGraphicsContext.saveGraphicsState()
+    let shadow = NSShadow()
+    shadow.shadowColor = NSColor(white: 0, alpha: 0.28)
+    shadow.shadowOffset = NSSize(width: 0, height: -10)
+    shadow.shadowBlurRadius = 24
+    shadow.set()
+    rgb(1.0, 0.975, 0.93).setFill()
     shape.fill()
+    NSGraphicsContext.restoreGraphicsState()
 
     NSGraphicsContext.saveGraphicsState()
     shape.addClip()
+    // The sheet, warm as bread, a touch lighter at the top.
+    NSGradient(starting: rgb(1.0, 0.985, 0.955), ending: rgb(0.985, 0.95, 0.89))!.draw(in: tile, angle: -90)
 
-    // Living water, nearly to the brim, its surface one wave.
     let water = NSBezierPath()
-    water.move(to: NSPoint(x: tile.minX, y: tile.minY))
-    var x = tile.minX
-    while x <= tile.maxX + 8 {
-        water.line(to: NSPoint(x: x, y: 700 + 56 * sin((x - tile.minX) / tile.width * 2 * .pi + 0.6)))
-        x += 6
+    water.move(to: NSPoint(x: tile.minX - 10, y: tile.minY - 10))
+    var x = tile.minX - 10
+    while x <= tile.maxX + 10 {
+        water.line(to: NSPoint(x: x, y: surface(x)))
+        x += 4
     }
-    water.line(to: NSPoint(x: tile.maxX, y: tile.minY))
+    water.line(to: NSPoint(x: tile.maxX + 10, y: tile.minY - 10))
     water.close()
-    NSGradient(starting: rgb(0.22, 0.64, 1.0), ending: rgb(0.04, 0.40, 0.92))!.draw(in: water, angle: -90)
 
-    // The grid, in white: a narrow row-number column, then two wide columns; five rows.
-    NSColor.white.setFill()
-    for x in [tile.minX + 190, tile.minX + 190 + 317] { NSRect(x: x - 8, y: tile.minY, width: 16, height: tile.height).fill() }
-    for i in 1..<5 { NSRect(x: tile.minX, y: tile.minY + CGFloat(i) * tile.height / 5 - 8, width: tile.width, height: 16).fill() }
+    // Grid lines on the sheet: a soft crust colour, so the title row reads as part of the sheet.
+    rgb(0.80, 0.62, 0.42, 0.55).setFill()
+    for cx in columnLines { NSRect(x: cx - line / 2, y: tile.minY, width: line, height: tile.height).fill() }
+    for ry in rowLines { NSRect(x: tile.minX, y: ry - line / 2, width: tile.width, height: line).fill() }
+
+    // Living water, deepening as it goes down.
+    NSGradient(colors: [rgb(0.30, 0.70, 1.0), rgb(0.10, 0.50, 0.97), rgb(0.03, 0.36, 0.88)],
+               atLocations: [0, 0.5, 1], colorSpace: .sRGB)!.draw(in: water, angle: -90)
+
+    // Grid lines through the water: white, but quieter than the water itself.
+    NSGraphicsContext.saveGraphicsState()
+    water.addClip()
+    NSColor.white.withAlphaComponent(0.5).setFill()
+    for cx in columnLines { NSRect(x: cx - line / 2, y: tile.minY, width: line, height: tile.height).fill() }
+    for ry in rowLines { NSRect(x: tile.minX, y: ry - line / 2, width: tile.width, height: line).fill() }
     NSGraphicsContext.restoreGraphicsState()
+
+    // Light on the surface.
+    let crest = NSBezierPath()
+    x = tile.minX - 10
+    crest.move(to: NSPoint(x: x, y: surface(x)))
+    while x <= tile.maxX + 10 {
+        crest.line(to: NSPoint(x: x, y: surface(x)))
+        x += 4
+    }
+    NSColor.white.withAlphaComponent(0.9).setStroke()
+    crest.lineWidth = 10
+    crest.stroke()
+    NSGraphicsContext.restoreGraphicsState()
+
+    // A fine edge, as macOS icons have.
+    NSColor(white: 0, alpha: 0.10).setStroke()
+    shape.lineWidth = 3
+    shape.stroke()
     return true
 }
 
