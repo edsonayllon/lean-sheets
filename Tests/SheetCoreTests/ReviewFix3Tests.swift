@@ -44,6 +44,17 @@ final class ReviewFix3Tests: XCTestCase {
         XCTAssertTrue(xml.contains(spill), xml)
     }
 
+    func testARewrittenFormulaKeepsWhatExcelNotedOnIt() throws {
+        // ca and aca say the formula is always recalculated. Inserting a row moves both formulas' references,
+        // so both are written again.
+        let w = try book("<row r=\"5\"><c r=\"A5\"><f t=\"array\" aca=\"1\" ref=\"A5\" ca=\"1\">SUM(A1:A3*B1:B3)</f><v>68</v></c>"
+            + "<c r=\"B5\"><f ca=\"1\">A1+A2</f><v>6</v></c></row>")
+        w.insertRows(sheet: 1, at: 0, count: 1)
+        let xml = try sheet2(w)
+        XCTAssertTrue(xml.contains("<c r=\"A6\"><f t=\"array\" ref=\"A6\" aca=\"1\" ca=\"1\">SUM(A2:A4*B2:B4)</f><v>68</v></c>"), xml)
+        XCTAssertTrue(xml.contains("<c r=\"B6\"><f ca=\"1\">A2+A3</f><v>6</v></c>"), xml)
+    }
+
     func testAResultThatDiffersOnlyInItsLastDigitsIsNotAChange() throws {
         // 0.1 + 0.2 + 0.3 is 0.6000000000000001 here; the file says 0.6. Close enough to work out live, and
         // close enough to leave the file's cell alone. The same goes for an ordinary formula.

@@ -351,7 +351,7 @@ enum XLSXReader {
                 }
 
                 let inner = innerEnd > innerStart ? String(decoding: xml[innerStart..<innerEnd], as: UTF8.self) : ""
-                let cell = XLSXCell(
+                var cell = XLSXCell(
                     attrs: tag.attributes.filter { $0.name != "r" },
                     inner: inner,
                     style: style,
@@ -360,6 +360,7 @@ enum XLSXReader {
                     shared: shared,
                     arrayExtent: arrayExtent
                 )
+                cell.formulaAttrs = formulaAttrs.filter { !["t", "ref", "si"].contains($0.name) }
                 state.cells[address] = cell
                 if arrayExtent != nil { state.fileArrays[address] = cell }
                 if !input.isEmpty {
@@ -587,10 +588,13 @@ enum XLSXWriter {
             let space = t != t.trimmingCharacters(in: .whitespacesAndNewlines) ? " xml:space=\"preserve\"" : ""
             return open("inlineStr") + "<\(ns)is><\(ns)t\(space)>\(XMLScanner.escape(t))</\(ns)t></\(ns)is>" + close
         case .formula(let body):
-            var fOpen = "<\(ns)f>"
+            // What else Excel noted on the formula (that it's always recalculated, say) stays with it.
+            let kept = (meta?.fromFile == true ? meta?.formulaAttrs ?? [] : [])
+                .map { " \($0.name)=\"\(XMLScanner.escape($0.value, attribute: true))\"" }.joined()
+            var fOpen = "<\(ns)f\(kept)>"
             if let e = reach {
                 let range = CellRange(a, CellAddress(row: a.row + e.row, col: a.col + e.col))
-                fOpen = "<\(ns)f t=\"array\" ref=\"\(e == CellAddress(row: 0, col: 0) ? ref : range.description)\">"
+                fOpen = "<\(ns)f t=\"array\" ref=\"\(e == CellAddress(row: 0, col: 0) ? ref : range.description)\"\(kept)>"
             }
             let f = fOpen + "\(XMLScanner.escape(Formula.toFile(body, prefixes: book.package?.functionPrefixes ?? [:])))</\(ns)f>"
             switch book.value(sheet: index, a) {

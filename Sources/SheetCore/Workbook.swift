@@ -17,6 +17,8 @@ struct XLSXCell: Equatable {
     var arrayLive = false
     /// For a value cell inside a multi-cell array formula, where it sits in the array (row and column offset).
     var arrayMember: CellAddress?
+    /// For a formula, the attributes of its <f> other than its kind and range (ca and aca: always recalculate).
+    var formulaAttrs: [XMLAttribute] = []
     /// False for an entry a move or a paste made. `attrs` and `inner` aren't this cell's XML then, so the cell
     /// is always written fresh.
     var fromFile = true
