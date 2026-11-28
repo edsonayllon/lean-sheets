@@ -763,7 +763,11 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
 
     static let cellsType = NSPasteboard.PasteboardType("org.leansheets.cells")
 
-    @objc func copy(_ sender: Any?) {
+    @objc func copy(_ sender: Any?) { writeClipboard(cut: false) }
+
+    /// Puts the selection on the pasteboard. A cut is marked so pasting moves formulas as they are, keeping
+    /// their references on the same cells (as Excel does), where a copy shifts relative references.
+    private func writeClipboard(cut: Bool) {
         let s = usedSelection
         var inputs: [[String]] = []
         var shown: [String] = []
@@ -781,12 +785,12 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(shown.joined(separator: "\n"), forType: .string)
-        let payload: [String: Any] = ["row": s.start.row, "col": s.start.col, "cells": inputs]
+        let payload: [String: Any] = ["row": s.start.row, "col": s.start.col, "cells": inputs, "cut": cut]
         if let data = try? JSONSerialization.data(withJSONObject: payload) { pb.setData(data, forType: GridView.cellsType) }
     }
 
     @objc func cut(_ sender: Any?) {
-        copy(sender)
+        writeClipboard(cut: true)
         clearSelection()
     }
 
@@ -798,10 +802,9 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let cells = obj["cells"] as? [[String]], let r = obj["row"] as? Int, let c = obj["col"] as? Int {
             block = cells
-            origin = CellAddress(row: r, col: c)
+            if obj["cut"] as? Bool != true { origin = CellAddress(row: r, col: c) }
         } else if let text = pb.string(forType: .string) {
-            let (rows, _) = CSV.parse(Data(text.utf8), delimiter: text.contains("\t") || !text.contains(",") ? 9 : nil)
-            block = rows.isEmpty ? [[text]] : rows
+            block = CSV.pastedBlock(text)
         }
         guard !block.isEmpty else { return }
         let s = selection
