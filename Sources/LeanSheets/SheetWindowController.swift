@@ -6,6 +6,7 @@ extension NSToolbarItem.Identifier {
     static let formula = NSToolbarItem.Identifier("formula")
     static let insert = NSToolbarItem.Identifier("insert")
     static let sort = NSToolbarItem.Identifier("sort")
+    static let tableTools = NSToolbarItem.Identifier("tableTools")
     static let search = NSToolbarItem.Identifier("search")
 }
 
@@ -408,9 +409,6 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         grid.pulse(rows.prefix(200).map { CellAddress(row: $0, col: column) })
     }
 
-    @objc func sortMenu(_ sender: NSSegmentedControl) {
-        sort(ascending: sender.selectedSegment == 0)
-    }
 
     // MARK: View
 
@@ -438,14 +436,31 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         }
     }
 
+    /// An icon button with a chevron that opens a menu of table commands.
+    private func pullDown(symbol: String, label: String, toolTip: String, items: [(String, Selector)]) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        button.isBordered = false
+        button.toolTip = toolTip
+        button.setAccessibilityLabel(label)
+        let icon = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
+        button.menu?.addItem(icon)
+        button.imagePosition = .imageOnly
+        for (title, action) in items {
+            button.menu?.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        return button
+    }
+
     // MARK: Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, .insert, .sort, .search]
+        [.flexibleSpace, .tableTools, .search]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.insert, .sort, .search, .flexibleSpace, .space]
+        [.tableTools, .insert, .sort, .search, .flexibleSpace, .space]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -469,6 +484,26 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             formulaField.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
             formulaField.widthAnchor.constraint(lessThanOrEqualToConstant: 10000).isActive = true
             return item
+        case .tableTools:
+            // Insert and Sort share one Liquid Glass capsule, drawn here because the transparent titlebar
+            // leaves plain toolbar items without one.
+            let insert = pullDown(symbol: "plus.rectangle.on.rectangle", label: "Insert", toolTip: "Insert rows or columns",
+                                  items: [("Row Above", #selector(insertRowAbove(_:))), ("Row Below", #selector(insertRowBelow(_:))),
+                                          ("Column Before", #selector(insertColumnBefore(_:))), ("Column After", #selector(insertColumnAfter(_:)))])
+            let sort = pullDown(symbol: "arrow.up.arrow.down", label: "Sort", toolTip: "Sort rows by the selected column",
+                                items: [("Sort A to Z (smallest first)", #selector(sortAscending(_:))),
+                                        ("Sort Z to A (largest first)", #selector(sortDescending(_:)))])
+            let stack = NSStackView(views: [insert, sort])
+            stack.spacing = 4
+            stack.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+            let capsule = SheetContentView.makeGlass(around: stack, cornerRadius: 16)
+            capsule.translatesAutoresizingMaskIntoConstraints = false
+            capsule.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            capsule.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Table"
+            item.view = capsule
+            return item
         case .insert:
             let item = NSMenuToolbarItem(itemIdentifier: id)
             item.label = "Insert"
@@ -483,15 +518,18 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             item.showsIndicator = true
             return item
         case .sort:
-            let control = NSSegmentedControl(images: [
-                NSImage(systemSymbolName: "arrow.up", accessibilityDescription: "Sort ascending")!,
-                NSImage(systemSymbolName: "arrow.down", accessibilityDescription: "Sort descending")!,
-            ], trackingMode: .momentary, target: self, action: #selector(sortMenu(_:)))
-            control.setToolTip("Sort ascending by this column", forSegment: 0)
-            control.setToolTip("Sort descending by this column", forSegment: 1)
-            let item = NSToolbarItem(itemIdentifier: id)
+            // One labelled menu, like Insert: bare up/down arrows read as "move", not "sort".
+            let item = NSMenuToolbarItem(itemIdentifier: id)
             item.label = "Sort"
-            item.view = control
+            item.toolTip = "Sort rows by the selected column"
+            item.image = NSImage(systemSymbolName: "arrow.up.arrow.down", accessibilityDescription: "Sort")
+            let menu = NSMenu()
+            for (title, action) in [("Sort A to Z  (smallest first)", #selector(sortAscending(_:))),
+                                    ("Sort Z to A  (largest first)", #selector(sortDescending(_:)))] {
+                menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+            }
+            item.menu = menu
+            item.showsIndicator = true
             return item
         case .search:
             let item = NSSearchToolbarItem(itemIdentifier: id)
