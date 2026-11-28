@@ -69,7 +69,11 @@ public enum NumberFormat {
         if section.lowercased() == "general" { return general(value) }
         if section == "@" { return general(n) }
 
-        if isDate(section) { return formatDate(value, section, date1904: date1904) }
+        if isDate(section) {
+            // Excel shows #### for a number outside its date range (before day 0 or after 9999-12-31).
+            guard value >= 0, value < maxSerial else { return "########" }
+            return formatDate(value, section, date1904: date1904)
+        }
         let text = formatNumber(value, section)
         if !negativeHandled && n < 0 && !text.hasPrefix("-") && value < 0 { return "-" + text }
         return text
@@ -173,7 +177,12 @@ public enum NumberFormat {
     // MARK: Dates
 
     /// Converts a serial day number to its parts (1900 date system unless `date1904`).
+    /// One past the last date serial Excel can show (9999-12-31 is 2958465).
+    public static let maxSerial: Double = 2_958_466
+
     public static func dateParts(_ serial: Double, date1904: Bool = false) -> (year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int, weekday: Int) {
+        // Callers check the range first; this only keeps a stray value from trapping in the Int conversion.
+        let serial = serial.isFinite ? Swift.min(Swift.max(serial, -maxSerial), maxSerial) : 0
         var days = Int(floor(serial))
         var secondsOfDay = Int(((serial - floor(serial)) * 86400).rounded())
         if secondsOfDay >= 86400 { secondsOfDay -= 86400; days += 1 }

@@ -4,7 +4,7 @@ import XCTest
 final class XLSXTests: XCTestCase {
     /// A small workbook written by hand: shared strings, a date style, a shared formula, a merged cell, a
     /// calculation chain and a part Lean Sheets doesn't know about. No real-world files are used.
-    static func fixture() -> Data {
+    static func fixture(sheet2 override: String? = nil) -> Data {
         let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
         let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
         let pkg = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -64,9 +64,10 @@ final class XLSXTests: XCTestCase {
         </sheetData><mergeCells count="1"><mergeCell ref="A5:A6"/></mergeCells>\
         <pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>
         """
-        let sheet2 = """
+        let defaultSheet2 = """
         <?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="\(main)"><sheetData><row r="1"><c r="A1"><f>Budget!B4*2</f><v>3001</v></c></row></sheetData></worksheet>
         """
+        let sheet2 = override.map { "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"\(main)\"><sheetData>\($0)</sheetData></worksheet>" } ?? defaultSheet2
         let chain = "<?xml version=\"1.0\"?><calcChain xmlns=\"\(main)\"><c r=\"C2\" i=\"1\"/></calcChain>"
         return Zip.write([
             ZipEntry(name: "[Content_Types].xml", data: Data(types.utf8)),
@@ -202,5 +203,17 @@ final class XLSXTests: XCTestCase {
         XCTAssertEqual(NumberFormat.general(1e20), "1E+20")
         XCTAssertEqual(NumberFormat.serial(year: 1900, month: 1, day: 1), 1)
         XCTAssertEqual(NumberFormat.serial(year: 1900, month: 3, day: 1), 61)
+    }
+
+    func testArrayFormulaKeepsItsResultAndAttributes() throws {
+        let rows = """
+        <row r="1"><c r="A1"><v>2</v></c><c r="B1"><v>3</v></c></row>\
+        <row r="2"><c r="A2"><v>4</v></c><c r="B2"><v>5</v></c></row>\
+        <row r="3"><c r="C3"><f t="array" ref="C3">SUM(A1:A2*B1:B2)</f><v>26</v></c></row>
+        """
+        let book = try Workbook.open(xlsx: Self.fixture(sheet2: rows))
+        XCTAssertEqual(book.value(sheet: 1, a("C3")), .number(26))
+        let sheet = String(decoding: try Zip.read(book.xlsxData()).first { $0.name == "xl/worksheets/sheet2.xml" }!.data, as: UTF8.self)
+        XCTAssertTrue(sheet.contains("<f t=\"array\" ref=\"C3\">SUM(A1:A2*B1:B2)</f><v>26</v>"), sheet)
     }
 }

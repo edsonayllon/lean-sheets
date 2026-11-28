@@ -229,6 +229,20 @@ struct Evaluator {
 
     // MARK: Criteria (COUNTIF and friends)
 
+    /// Exact-match lookup (VLOOKUP/HLOOKUP with FALSE, MATCH with 0): plain equality of the same type, with
+    /// * and ? wildcards in a text key. Unlike COUNTIF criteria, "<", ">" and "=" are just characters here.
+    func lookupEqual(_ v: CellValue, _ key: CellValue) -> Bool {
+        switch (v, key) {
+        case (.text(let s), .text(let k)):
+            if k.contains("*") || k.contains("?") { return wildcard(s, k) }
+            return s.compare(k, options: [.caseInsensitive]) == .orderedSame
+        case (.number(let x), .number(let y)): return x == y
+        case (.bool(let x), .bool(let y)): return x == y
+        case (.empty, .empty): return true
+        default: return false
+        }
+    }
+
     func matches(_ v: CellValue, criterion: CellValue) -> Bool {
         var op = "="
         var operand: CellValue = criterion
@@ -462,11 +476,12 @@ struct Evaluator {
         case "LEFT", "RIGHT":
             let t = text(s(0))
             guard let k = numArg(args, 1, default: 1), k >= 0 else { return .error("#VALUE!") }
-            return .text(String(name == "LEFT" ? t.prefix(Int(k)) : t.suffix(Int(k))))
+            guard let count = k.clampedInt else { return .error("#VALUE!") }
+            return .text(String(name == "LEFT" ? t.prefix(count) : t.suffix(count)))
         case "MID":
             let t = Array(text(s(0)))
-            guard let start = n(1), let len = n(2), start >= 1, len >= 0 else { return .error("#VALUE!") }
-            let a = min(t.count, Int(start) - 1), b = min(t.count, a + Int(len))
+            guard let start = n(1)?.clampedInt, let len = n(2)?.clampedInt, start >= 1, len >= 0 else { return .error("#VALUE!") }
+            let a = min(t.count, start - 1), b = min(t.count, a + len)
             return .text(String(t[a..<b]))
         case "CONCAT", "CONCATENATE":
             var out = ""
@@ -490,14 +505,15 @@ struct Evaluator {
         case "SUBSTITUTE":
             let t = text(s(0)), old = text(s(1)), new = text(s(2))
             guard !old.isEmpty else { return .text(t) }
-            if let which = n(3), args.count > 3 {
+            if let w = n(3), args.count > 3 {
+                guard let which = w.clampedInt else { return .error("#VALUE!") }
                 var count = 0
                 var result = ""
                 var rest = Substring(t)
                 while let r = rest.range(of: old) {
                     count += 1
                     result += rest[..<r.lowerBound]
-                    result += count == Int(which) ? new : old
+                    result += count == which ? new : old
                     rest = rest[r.upperBound...]
                 }
                 return .text(result + rest)
@@ -505,15 +521,20 @@ struct Evaluator {
             return .text(t.replacingOccurrences(of: old, with: new))
         case "FIND", "SEARCH":
             let needle = text(s(0)), hay = text(s(1))
-            let start = max(1, Int(numArg(args, 2, default: 1) ?? 1))
+            guard let startArg = (numArg(args, 2, default: 1) ?? 1).clampedInt else { return .error("#VALUE!") }
+            let start = max(1, startArg)
             guard start <= hay.count + 1 else { return .error("#VALUE!") }
             let from = hay.index(hay.startIndex, offsetBy: start - 1)
             let options: String.CompareOptions = name == "SEARCH" ? [.caseInsensitive] : []
             guard let r = hay.range(of: needle, options: options, range: from..<hay.endIndex) else { return .error("#VALUE!") }
             return .number(Double(hay.distance(from: hay.startIndex, to: r.lowerBound) + 1))
         case "REPT":
-            guard let k = n(1), k >= 0 else { return .error("#VALUE!") }
-            return .text(String(repeating: text(s(0)), count: Int(k)))
+            let t = text(s(0))
+            // Excel's cell limit is 32,767 characters; a longer result is #VALUE!.
+            guard let k = n(1), k >= 0, Double(t.count) * k.rounded(.towardZero) <= 32767, let count = k.clampedInt else {
+                return .error("#VALUE!")
+            }
+            return .text(String(repeating: t, count: count))
         case "EXACT": return .bool(text(s(0)) == text(s(1)))
         case "VALUE":
             let v = s(0)
@@ -559,20 +580,17 @@ struct Evaluator {
 
         // Lookup
         case "VLOOKUP", "HLOOKUP":
-            guard args.count >= 3, let table = grid(args[1]), let index = n(2) else { return .error("#VALUE!") }
+            guard args.count >= 3, let table = grid(args[1]), let index = n(2)?.clampedInt else { return .error("#VALUE!") }
             let key = s(0)
             let exact = args.count > 3 ? !(bool(s(3)) ?? true) : false
             let vertical = name == "VLOOKUP"
             let count = vertical ? table.count : (table.first?.count ?? 0)
-            let k = Int(index) - 1
+            let k = index - 1
             guard k >= 0, k < (vertical ? (table.first?.count ?? 0) : table.count) else { return .error("#REF!") }
             func keyAt(_ i: Int) -> CellValue { vertical ? table[i][0] : table[0][i] }
             func valueAt(_ i: Int) -> CellValue { vertical ? table[i][k] : table[k][i] }
             if exact {
-                for i in 0..<count where matches(keyAt(i), criterion: key) || compare(keyAt(i), key) == 0 {
-                    if case .text = key, case .number = keyAt(i) { continue }
-                    return valueAt(i)
-                }
+                for i in 0..<count where lookupEqual(keyAt(i), key) { return valueAt(i) }
                 return .error("#N/A")
             }
             var found = -1
@@ -584,9 +602,9 @@ struct Evaluator {
             guard args.count >= 2, let table = grid(args[1]) else { return .error("#N/A") }
             let list = table.count == 1 ? table[0] : table.map { $0.first ?? .empty }
             let key = s(0)
-            let mode = Int(numArg(args, 2, default: 1) ?? 1)
+            guard let mode = (numArg(args, 2, default: 1) ?? 1).clampedInt else { return .error("#N/A") }
             if mode == 0 {
-                for (i, v) in list.enumerated() where compare(v, key) == 0 || matches(v, criterion: key) {
+                for (i, v) in list.enumerated() where lookupEqual(v, key) {
                     return .number(Double(i + 1))
                 }
                 return .error("#N/A")
@@ -599,8 +617,8 @@ struct Evaluator {
             return found >= 0 ? .number(Double(found + 1)) : .error("#N/A")
         case "INDEX":
             guard let table = grid(args.first ?? .missing) else { return .error("#REF!") }
-            var r = Int(numArg(args, 1, default: 0) ?? 0)
-            var c = Int(numArg(args, 2, default: 0) ?? 0)
+            guard var r = (numArg(args, 1, default: 0) ?? 0).clampedInt,
+                  var c = (numArg(args, 2, default: 0) ?? 0).clampedInt else { return .error("#VALUE!") }
             if table.count == 1 && args.count == 2 { c = r; r = 1 }
             if r == 0 { r = 1 }
             if c == 0 { c = 1 }
@@ -625,16 +643,20 @@ struct Evaluator {
             let c = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: now)
             var serial = NumberFormat.serial(year: c.year!, month: c.month!, day: c.day!)
             if name == "NOW" { serial += Double(c.hour! * 3600 + c.minute! * 60 + c.second!) / 86400 }
-            return .number(serial)
+            return .number(host.date1904 ? serial - 1462 : serial)
         case "DATE":
-            guard let y = n(0), let m = n(1), let d = n(2) else { return .error("#VALUE!") }
-            var year = Int(y), month = Int(m)
-            if year < 1900 { year += 1900 }
+            guard let y = n(0)?.clampedInt, let m = n(1)?.clampedInt, let d = n(2), d.isFinite else { return .error("#VALUE!") }
+            var year = y, month = m
+            if year >= 0 && year < 1900 { year += 1900 }
             year += (month - 1).floorDiv(12)
             month = (month - 1).floorMod(12) + 1
-            return .number(NumberFormat.serial(year: year, month: month, day: 1) + d - 1)
+            guard (1900...9999).contains(year) else { return .error("#NUM!") }
+            let serial = NumberFormat.serial(year: year, month: month, day: 1) + d.rounded(.down) - 1 - (host.date1904 ? 1462 : 0)
+            guard serial >= 0, serial < NumberFormat.maxSerial else { return .error("#NUM!") }
+            return .number(serial)
         case "YEAR", "MONTH", "DAY", "WEEKDAY", "HOUR", "MINUTE", "SECOND":
             guard let x = n(0), x >= 0 else { return .error("#VALUE!") }
+            guard x < NumberFormat.maxSerial else { return .error("#NUM!") }
             let p = NumberFormat.dateParts(x, date1904: host.date1904)
             switch name {
             case "YEAR": return .number(Double(p.year))
@@ -644,7 +666,7 @@ struct Evaluator {
             case "MINUTE": return .number(Double(p.minute))
             case "SECOND": return .number(Double(p.second))
             default:
-                let type = Int(numArg(args, 1, default: 1) ?? 1)
+                guard let type = (numArg(args, 1, default: 1) ?? 1).clampedInt else { return .error("#VALUE!") }
                 let w = p.weekday  // 0 = Sunday
                 switch type {
                 case 2: return .number(Double((w + 6) % 7 + 1))
@@ -673,4 +695,13 @@ struct Evaluator {
 extension Int {
     func floorDiv(_ d: Int) -> Int { Int((Double(self) / Double(d)).rounded(.down)) }
     func floorMod(_ d: Int) -> Int { self - floorDiv(d) * d }
+}
+
+extension Double {
+    /// A count or position taken from a user's number: nil for NaN or infinity, otherwise truncated and held to
+    /// ±1e9 so converting to Int can't trap (no sheet or string comes close to that size).
+    var clampedInt: Int? {
+        guard isFinite else { return nil }
+        return Int(Swift.max(-1e9, Swift.min(1e9, rounded(.towardZero))))
+    }
 }

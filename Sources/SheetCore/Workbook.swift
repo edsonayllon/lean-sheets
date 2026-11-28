@@ -8,6 +8,7 @@ struct XLSXCell: Equatable {
     var originalInput: String
     var originalValue: CellValue  // for formulas, the cached result
     var shared: Bool  // part of a shared formula; always written out in full
+    var array = false  // an array (Ctrl-Shift-Enter) formula, which Lean Sheets can't evaluate; kept as it was
 }
 
 /// The parts of a worksheet's XML that Lean Sheets doesn't model, kept verbatim.
@@ -105,6 +106,15 @@ public final class Workbook: FormulaHost {
     private var parsed: [String: Expr] = [:]
     private struct Key: Hashable { var sheet: Int; var cell: CellAddress }
 
+    // Evaluation recurses once per formula it reads, so a long chain (a running balance down 20,000 rows) would
+    // overflow the stack. Past `maxDepth` levels the evaluation stops, remembers the cell it reached in `tooDeep`
+    // (outside the values, so IFERROR can't hide it), and memoizes nothing; the driver evaluates that cell first,
+    // then tries again.
+    static let maxDepth = 250
+    private var depth = 0
+    private var tooDeep: Key?
+    private var driving = false
+
     public init(sheets: [Sheet], format: Format) {
         self.sheets = sheets.isEmpty ? [Sheet(name: "Sheet1")] : sheets
         self.format = format
@@ -194,14 +204,24 @@ public final class Workbook: FormulaHost {
         case .text(let t):
             if !rich, let n = CellInput.looseNumber(t) { return .number(n) }
             return .text(t)
-        case .formula(let body): return formulaValue(sheet: s, a, body: body)
+        case .formula(let body):
+            // An array formula works on whole ranges, which the evaluator doesn't; show the file's result.
+            if let meta = sheets[s].xlsx?.cells[a], meta.array, input == meta.originalInput { return meta.originalValue }
+            return formulaValue(sheet: s, a, body: body)
         }
     }
 
     private func formulaValue(sheet s: Int, _ a: CellAddress, body: String) -> CellValue {
         if let v = memo[s]?[a] { return v }
         let key = Key(sheet: s, cell: a)
+        if !driving { return drive(key) }
+        if depth >= Self.maxDepth {
+            if tooDeep == nil { tooDeep = key }
+            return .error("#CIRC!")  // never memoized or shown: the driver retries once `key` has a value
+        }
         if inProgress.contains(key) { return .error("#CIRC!") }
+        depth += 1
+        defer { depth -= 1 }
         inProgress.insert(key)
         defer { inProgress.remove(key) }
 
@@ -220,8 +240,31 @@ public final class Workbook: FormulaHost {
                 v = .error("#NAME?")
             }
         }
-        memo[s, default: [:]][a] = v
+        if tooDeep == nil { memo[s, default: [:]][a] = v }
         return v
+    }
+
+    /// Evaluates `key`, first evaluating (deepest first) the cells its chain reached at the depth limit.
+    private func drive(_ key: Key) -> CellValue {
+        driving = true
+        defer { driving = false; tooDeep = nil }
+        var pending = [key]
+        while let k = pending.last {
+            tooDeep = nil
+            let v = value(sheet: k.sheet, k.cell)
+            guard let next = tooDeep else {
+                pending.removeLast()
+                if pending.isEmpty { return v }
+                continue
+            }
+            // A cell already waiting below depends on itself: a cycle longer than the depth limit.
+            if pending.contains(next) {
+                memo[next.sheet, default: [:]][next.cell] = .error("#CIRC!")
+            } else {
+                pending.append(next)
+            }
+        }
+        return .empty
     }
 
     /// Whether the cell holds a formula Lean Sheets could not evaluate itself (so it shows the file's last result).
@@ -501,7 +544,10 @@ public final class Workbook: FormulaHost {
         for r in rows { for c in 0..<max(width, 1) { sheet.fontEdits[CellAddress(row: r, col: c)] = nil } }
         for (offset, from) in order.enumerated() {
             let to = rows.lowerBound + offset
-            sheet.rows[to] = original[from]
+            // Formulas move with their row, so their relative references follow them (as in Excel).
+            sheet.rows[to] = original[from].enumerated().map { c, input in
+                Workbook.copiedInput(input, from: CellAddress(row: from, col: c), to: CellAddress(row: to, col: c))
+            }
             for c in 0..<max(width, 1) {
                 if let f = originalFonts[CellAddress(row: from, col: c)] { sheet.fontEdits[CellAddress(row: to, col: c)] = f }
             }
@@ -566,7 +612,7 @@ public final class Workbook: FormulaHost {
         guard !query.isEmpty else { return 0 }
         var changes: [CellAddress: String] = [:]
         for (r, row) in sheets[s].rows.enumerated() {
-            for (c, input) in row.enumerated() where !input.isEmpty {
+            for (c, input) in row.enumerated() where !input.isEmpty && !input.hasPrefix("=") {
                 let new = input.replacingOccurrences(of: query, with: replacement, options: [.caseInsensitive])
                 if new != input { changes[CellAddress(row: r, col: c)] = new }
             }

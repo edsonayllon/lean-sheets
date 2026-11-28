@@ -368,7 +368,13 @@ public enum Formula {
 
             out += String(chars[cursor..<t.range.lowerBound])
             if let second {
-                if let a = transform(first, .start), let b = transform(second, .end) {
+                // A range whose every row (or column) was deleted comes back with its end before its start.
+                func inverted(_ a: FormulaRef, _ b: FormulaRef) -> Bool {
+                    if first.col <= second.col && a.col > b.col { return true }
+                    if let r1 = first.row, let r2 = second.row, let n1 = a.row, let n2 = b.row, r1 <= r2 && n1 > n2 { return true }
+                    return false
+                }
+                if let a = transform(first, .start), let b = transform(second, .end), !inverted(a, b) {
                     out += (sheet.map(sheetText) ?? "") + a.text + ":" + b.text
                 } else {
                     out += "#REF!"

@@ -317,9 +317,11 @@ enum XLSXReader {
 
                 var input: String
                 var shared = false
+                var array = false
                 if var body = formula {
                     let fType = formulaAttrs.first { $0.name == "t" }?.value
                     let si = formulaAttrs.first { $0.name == "si" }?.value
+                    array = fType == "array"
                     if fType == "shared" {
                         shared = true
                         if let si {
@@ -349,7 +351,8 @@ enum XLSXReader {
                     style: style,
                     originalInput: input,
                     originalValue: value,
-                    shared: shared
+                    shared: shared,
+                    array: array
                 )
                 if !input.isEmpty {
                     inputs.append((address, input))
