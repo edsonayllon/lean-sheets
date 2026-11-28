@@ -826,8 +826,12 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                 let moved = CellRange(CellAddress(row: r, col: c), CellAddress(row: r + cells.count - 1, col: c + width - 1))
                 let to = selection.start
                 delegate?.grid(self, moveCells: cells, from: moved, sheet: from, to: to)
-                // Pasting again copies from the new place, as after a cut in Excel.
+                // Pasting again copies from the new place: the cells as they are there now, since the move
+                // rewrote the references between them.
                 var payload = obj
+                payload["cells"] = (0..<cells.count).map { dr in
+                    (0..<width).map { dc in workbook.input(sheet: sheet, CellAddress(row: to.row + dr, col: to.col + dc)) }
+                }
                 payload["cut"] = false
                 payload["row"] = to.row
                 payload["col"] = to.col
@@ -843,6 +847,10 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         guard !block.isEmpty else { return }
         let s = selection
         var changes: [CellAddress: String] = [:]
+        // Where a cut that can't be moved (it's stale, or from another window) came from.
+        let cutBlock = isCut ? origin.map { o in
+            CellRange(o, CellAddress(row: o.row + block.count - 1, col: o.col + max(1, block.map(\.count).max() ?? 1) - 1))
+        } : nil
         // One copied cell fills the whole selection; a block repeats to fill a larger selection.
         let fill = mode == .cells && (s.rowCount % block.count == 0) && (s.colCount % max(1, block[0].count) == 0)
         let rows = fill ? s.rowCount : block.count
@@ -852,9 +860,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                 let src = block[dr % block.count]
                 let value = dc % max(1, src.count) < src.count ? src[dc % max(1, src.count)] : ""
                 let to = CellAddress(row: s.start.row + dr, col: s.start.col + dc)
-                if let origin, isCut {
-                    let moved = CellRange(origin, CellAddress(row: origin.row + block.count - 1,
-                                                              col: origin.col + max(1, block.map(\.count).max() ?? 1) - 1))
+                if let origin, let moved = cutBlock {
                     changes[to] = Workbook.movedInput(value, block: moved, rows: s.start.row - origin.row, cols: s.start.col - origin.col)
                 } else if let origin {
                     let from = CellAddress(row: origin.row + dr % block.count, col: origin.col + dc % max(1, src.count))
