@@ -71,6 +71,11 @@ the result the file has. One it would work out differently keeps the file's resu
 workbook with so many that working them out would hold up opening it. A copy of an array formula (Copy and Paste,
 Fill Down, Cut and Paste) is an array formula too.
 
+An array formula that fills several cells is changed whole or not at all, as in Excel. You can clear, cut, paste
+over or delete all of its cells, and edit the formula in its first cell. Typing in one of the other cells,
+clearing or pasting over some of them, inserting or deleting rows or columns through the range and sorting its
+rows apart are refused, with a message that says which cells the formula fills.
+
 ## What it doesn't do (yet)
 
 - Colours and borders aren't shown or edited, though they're kept in the file. Merged cells show as separate
@@ -79,10 +84,11 @@ Fill Down, Cut and Paste) is an array formula too.
   the file's result, so a copy can show something else than Excel will (#NAME? for a function Lean Sheets doesn't
   have) until Excel opens the file and recalculates it. Pasted into a CSV, a copy is an ordinary formula.
 - Where an array formula fills several cells, the cells after the first show their result in the formula bar, not
-  the formula. Typing in one of them or clearing it, pasting over part of the range, deleting or inserting rows
-  or columns inside it, or sorting across it, leaves the formula in its first cell and its results as plain
-  values in the rest (Excel refuses these changes instead). So does copying a range that has an empty result
-  in it.
+  the formula. A formula that spills (FILTER, SORT) is treated the same way as one entered over a fixed range:
+  Lean Sheets doesn't grow or shrink the range, and it refuses typing in it where Excel would show #SPILL!.
+- A copy of a range that has an empty result in it is pasted as the formula in its first cell and the other
+  results as plain values. A new formula typed over an array formula whose range has a blank cell is left the
+  same way.
 - Sheets can't be added, renamed or removed.
 - Inserting or deleting rows and columns updates formulas, merged cells, selections and conditional formatting
   ranges. It doesn't update defined names or chart ranges.
