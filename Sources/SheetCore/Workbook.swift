@@ -600,11 +600,19 @@ public final class Workbook: FormulaHost {
             (self.row, self.col, self.rows, self.cols, self.spill, self.results) = (row, col, rows, cols, spill, results)
         }
 
-        /// As it's pasted into another workbook: worked out there, since its formula reads that workbook's
-        /// cells, and without a spill mark, which means something only in its own workbook.
-        public var inAnotherWorkbook: ArrayCopy {
+        /// As it's pasted on another sheet without being moved there (a cut pasted after the workbook
+        /// changed): worked out, since its formula now reads that sheet's cells.
+        public var onAnotherSheet: ArrayCopy {
             var copy = self
-            (copy.spill, copy.results) = (nil, nil)
+            copy.results = nil
+            return copy
+        }
+
+        /// As it's pasted into another workbook: worked out there for the same reason, and without a spill
+        /// mark, which means something only in its own workbook.
+        public var inAnotherWorkbook: ArrayCopy {
+            var copy = onAnotherSheet
+            copy.spill = nil
             return copy
         }
 
@@ -1286,9 +1294,11 @@ public final class Workbook: FormulaHost {
         Workbook.clearArrays(at: landing, in: &all[onto])
         // Array formulas among the cut cells are array formulas where they land. Clearing the cut cells ended
         // them there, so which they were, and the file's results for those that keep them, come from `arrays`.
-        for copy in arrays {
-            let a = CellAddress(row: block.start.row + copy.row, col: block.start.col + copy.col)
-            guard block.contains(a) else { continue }
+        let cut = arrays.map { (at: CellAddress(row: block.start.row + $0.row, col: block.start.col + $0.col), copy: $0) }
+            .filter { block.contains($0.at) }
+        // The cell a one-cell array formula was cut from would otherwise still count as one.
+        Workbook.clearArrays(at: cut.map(\.at), in: &all[from])
+        for (a, copy) in cut {
             Workbook.land(copy, at: CellAddress(row: a.row + move.rows, col: a.col + move.cols), in: &all[onto])
         }
         sheets = all

@@ -834,6 +834,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         var copies: [Workbook.ArrayCopy] = []
         var origin: CellAddress?
         var isCut = false
+        var fromSheet: Int?
         if let data = pb.data(forType: GridView.cellsType),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let cells = obj["cells"] as? [[String]], let r = obj["row"] as? Int, let c = obj["col"] as? Int {
@@ -847,6 +848,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
             }
             origin = CellAddress(row: r, col: c)
             isCut = obj["cut"] as? Bool == true
+            fromSheet = obj["sheet"] as? Int
             // A cut from this workbook with nothing changed since: move the cells, like Excel.
             if isCut, obj["doc"] as? String == workbook.identifier, obj["edits"] as? Int == workbook.editCount,
                let from = obj["sheet"] as? Int, from < workbook.sheets.count, !cells.isEmpty {
@@ -876,6 +878,8 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         guard !block.isEmpty else { return }
         let s = selection
         var changes: [CellAddress: String] = [:]
+        // A cut that can't be moved, pasted on another sheet: its array formulas read this sheet's cells now.
+        if isCut, fromSheet != sheet { copies = copies.map(\.onAnotherSheet) }
         // Where a cut that can't be moved (it's stale, or from another window) came from.
         let cutBlock = isCut ? origin.map { o in
             CellRange(o, CellAddress(row: o.row + block.count - 1, col: o.col + max(1, block.map(\.count).max() ?? 1) - 1))

@@ -346,6 +346,8 @@ final class ArrayCellsTests: XCTestCase {
         // In another workbook the formula reads that workbook's cells. The 4 and 6 were worked out from the
         // first one's, so they don't go along: it's worked out there, and this one can't be.
         XCTAssertEqual(kept.inAnotherWorkbook, Workbook.ArrayCopy(row: 0, col: 0, rows: 1, cols: 0))
+        // The same goes for another sheet of the same workbook, where the spill mark still means something.
+        XCTAssertEqual(kept.onAnotherSheet, Workbook.ArrayCopy(row: 0, col: 0, rows: 1, cols: 0, spill: 1))
         let other = try pasteCut(into: try book(""))
         XCTAssertEqual(values(other, "F8:F9"), [.error("#NAME?"), .error("#NAME?")])
         XCTAssertTrue(try sheet2(other).contains("<c r=\"F8\"><f t=\"array\" ref=\"F8:F9\">_xlfn._xlws.FILTER(A1:A3,B1:B3&gt;3)</f></c>"))
@@ -413,6 +415,9 @@ final class ArrayCellsTests: XCTestCase {
             XCTAssertEqual(w.usedSize(sheet: 1).rows, 12, what)
             XCTAssertEqual(w.setInput(sheet: 1, a("F11"), "1"), r("F10:F12"), what)  // still one range
             XCTAssertTrue(try sheet2(w).contains("<f t=\"array\" ref=\"F10:F12\">"), what)
+            // Saved while it's empty, the file shows the same three cells.
+            let saved = try reopened(w)
+            XCTAssertEqual(cells("F10:F12").map { saved.display(sheet: 1, $0).text }, ["2", "", "6"], what)
             // The result that was empty shows when there is one.
             w.setInput(sheet: 1, a("A2"), "4")
             XCTAssertEqual(values(w, "F10:F12"), numbers(2, 4, 6), what)
@@ -487,6 +492,13 @@ final class ArrayCellsTests: XCTestCase {
         // Pasted over, it's replaced.
         w.paste(sheet: 1, [a("D5"): "=SUM($A$1:$A$3*$B$1:$B$3)"])
         XCTAssertEqual(w.value(sheet: 1, a("D5")), .number(6))
+        // Cut and pasted elsewhere, it's one where it lands, and the cell it left is an ordinary cell.
+        cutPaste(w, "E5", to: "H8")
+        XCTAssertEqual(w.value(sheet: 1, a("H8")), .number(7))
+        w.setInput(sheet: 1, a("E5"), "=A1:A3")
+        let xml = try sheet2(w)
+        XCTAssertTrue(xml.contains("<c r=\"E5\"><f>A1:A3</f>"), xml)
+        XCTAssertTrue(xml.contains("<c r=\"H8\"><f t=\"array\" ref=\"H8\">NOTYET(A1:A3)</f><v>7</v></c>"), xml)
     }
 
     // MARK: A very large range

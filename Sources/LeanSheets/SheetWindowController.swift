@@ -160,7 +160,8 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     /// An edit was refused because it would have changed part of the array formula in `range`. An alert, as in
     /// Excel: a line in the status bar would be gone with the next move of the selection.
     private func refuse(_ range: CellRange) {
-        guard let window else { return }
+        // One alert at a time: every key pressed on such a cell asks again.
+        guard let window, window.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.messageText = "You can't change part of an array formula."
         alert.informativeText = "Cells \(range.description) hold one array formula. Clear, cut, paste over or delete all of them at once, or edit the formula in \(range.start.description)."
@@ -710,7 +711,8 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             item.view = capsule
             // Find is reached from the keyboard, so it's the last thing to leave a crowded toolbar.
             item.visibilityPriority = .high
-            findField = find
+            // Only the one that goes in the toolbar: the Customise sheet asks for a copy of its own.
+            if flag { findField = find }
             return item
         default:
             return nil
