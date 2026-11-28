@@ -33,6 +33,8 @@ indirect enum Expr {
     case binary(String, Expr, Expr)
     case call(String, [Expr])
     case missing
+    /// A value already worked out: one element of an array, handed to a function evaluated element by element.
+    case value(CellValue)
 }
 
 /// Functions newer than Excel 2007 are stored with an "_xlfn." prefix in the file.

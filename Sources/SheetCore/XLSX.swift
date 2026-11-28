@@ -371,6 +371,15 @@ enum XLSXReader {
             rows[a.row][a.col] = input
         }
         sheet.rows = rows
+        // The other cells of a multi-cell array formula hold only values; mark them so they follow the formula.
+        for (anchor, cell) in state.cells {
+            guard let e = cell.arrayExtent, e != CellAddress(row: 0, col: 0) else { continue }
+            for r in 0...e.row {
+                for c in 0...e.col where r > 0 || c > 0 {
+                    state.cells[CellAddress(row: anchor.row + r, col: anchor.col + c)]?.arrayMember = CellAddress(row: r, col: c)
+                }
+            }
+        }
         sheet.xlsx = state
         return sheet
     }
@@ -504,6 +513,18 @@ enum XLSXWriter {
         let fontEdit = book.sheets[index].fontEdits[a]
         let fileFont = book.package?.font(style: meta?.style)
         let fontChanged = fontEdit.map { f in !(fileFont.map { f.looksLike($0) } ?? false) } ?? false
+        // A cell inside a multi-cell array formula holds only a value: write the array's new value there.
+        if let m = meta, m.arrayMember != nil, input == m.originalInput, book.value(sheet: index, a) != m.originalValue {
+            let st = (fontChanged ? fontEdit.map { styles.style(base: m.style, font: $0) } : nil) ?? m.style
+            let open = { (t: String?) in "<\(ns)c r=\"\(ref)\"" + (st.map { " s=\"\($0)\"" } ?? "") + (t.map { " t=\"\($0)\"" } ?? "") + ">" }
+            switch book.value(sheet: index, a) {
+            case .number(let n): return open(nil) + "<\(ns)v>\(XLSXReader.plain(n))</\(ns)v></\(ns)c>"
+            case .text(let t): return open("str") + "<\(ns)v>\(XMLScanner.escape(t))</\(ns)v></\(ns)c>"
+            case .bool(let b): return open("b") + "<\(ns)v>\(b ? 1 : 0)</\(ns)v></\(ns)c>"
+            case .error(let e): return open("e") + "<\(ns)v>\(XMLScanner.escape(e))</\(ns)v></\(ns)c>"
+            case .empty: return st.map { "<\(ns)c r=\"\(ref)\" s=\"\($0)\"/>" }
+            }
+        }
         // Array formulas are always written fresh, so their ref follows the cell when rows or columns move.
         if let m = meta, input == m.originalInput, !m.shared, !m.array, !staleResult, !fontChanged {
             let attrs = m.attrs.map { " \($0.name)=\"\(XMLScanner.escape($0.value, attribute: true))\"" }.joined()

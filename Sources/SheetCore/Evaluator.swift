@@ -16,14 +16,55 @@ let unsupportedError = "#UNSUPPORTED"
 struct Evaluator {
     let host: FormulaHost
     let sheet: Int
+    /// Array (Ctrl-Shift-Enter) evaluation: operators and scalar functions work element by element over ranges
+    /// and arrays, where ordinary formulas take a range's first cell.
+    var arrayMode = false
 
     enum Result {
         case value(CellValue)
         case range(sheet: Int, rows: ClosedRange<Int>, cols: ClosedRange<Int>)
+        case array([[CellValue]])
     }
 
     func evaluate(_ e: Expr) -> CellValue {
         scalar(eval(e))
+    }
+
+    /// An array formula's whole result, as rows of values.
+    func evaluateArray(_ e: Expr) -> [[CellValue]] {
+        cells(eval(e))
+    }
+
+    func cells(_ r: Result) -> [[CellValue]] {
+        switch r {
+        case .value(let v): return [[v]]
+        case .array(let g): return g.isEmpty ? [[.empty]] : g
+        case .range(let s, let rows, let cols):
+            return rows.map { r in cols.map { c in host.cellValue(sheet: s, row: r, col: c) } }
+        }
+    }
+
+    /// Whether a result holds more than one cell (so array evaluation goes element by element).
+    func isMulti(_ r: Result) -> Bool {
+        switch r {
+        case .value: return false
+        case .array(let g): return g.count > 1 || (g.first?.count ?? 0) > 1
+        case .range(_, let rows, let cols): return rows.count > 1 || cols.count > 1
+        }
+    }
+
+    /// Applies `f` element by element over grids, Excel-style: a single row or column stretches to fit, and
+    /// positions past a smaller grid's edge are #N/A.
+    func elementwise(_ grids: [[[CellValue]]], _ f: ([CellValue]) -> CellValue) -> [[CellValue]] {
+        let rows = grids.map(\.count).max() ?? 1
+        let cols = grids.map { $0.first?.count ?? 1 }.max() ?? 1
+        func at(_ g: [[CellValue]], _ r: Int, _ c: Int) -> CellValue {
+            let rr = g.count == 1 ? 0 : r
+            let row = rr < g.count ? g[rr] : []
+            let cc = row.count == 1 ? 0 : c
+            return cc < row.count ? row[cc] : .error("#N/A")
+        }
+        return (0..<rows).map { r in (0..<cols).map { c in f(grids.map { at($0, r, c) }) } }
     }
 
     // MARK: Core
@@ -35,6 +76,7 @@ struct Evaluator {
         case .bool(let b): return .value(.bool(b))
         case .error(let s): return .value(.error(s))
         case .missing: return .value(.empty)
+        case .value(let v): return .value(v)
         case .ref(let r):
             guard let s = sheetFor(r), let row = r.row else { return .value(.error("#REF!")) }
             return .range(sheet: s, rows: row...row, cols: r.col...r.col)
@@ -45,6 +87,8 @@ struct Evaluator {
                 return .range(sheet: s, rows: 0...max(0, used.rows - 1), cols: min(a.col, b.col)...max(a.col, b.col))
             }
             return .range(sheet: s, rows: min(a.row!, b.row!)...max(a.row!, b.row!), cols: min(a.col, b.col)...max(a.col, b.col))
+        case .unary where arrayMode, .percent where arrayMode, .binary where arrayMode:
+            return arrayOperator(e)
         case .unary(let op, let inner):
             let v = evaluate(inner)
             if case .error = v { return .value(v) }
@@ -58,8 +102,88 @@ struct Evaluator {
         case .binary(let op, let l, let r):
             return .value(binary(op, evaluate(l), evaluate(r)))
         case .call(let name, let args):
+            if arrayMode, let lifted = liftedCall(name, args) { return lifted }
             return .value(call(name, args))
         }
+    }
+
+    /// Operators in array mode: element by element when either side holds several cells.
+    func arrayOperator(_ e: Expr) -> Result {
+        var scalarMode = self
+        scalarMode.arrayMode = false
+        switch e {
+        case .binary(let op, let l, let r):
+            let a = eval(l), b = eval(r)
+            guard isMulti(a) || isMulti(b) else { return .value(binary(op, scalar(a), scalar(b))) }
+            return .array(elementwise([cells(a), cells(b)]) { binary(op, $0[0], $0[1]) })
+        case .unary(let op, let inner):
+            let a = eval(inner)
+            guard isMulti(a) else { return scalarMode.eval(.unary(op, .value(scalar(a)))) }
+            return .array(elementwise([cells(a)]) { vs in
+                let v = vs[0]
+                if case .error = v { return v }
+                guard let n = number(v) else { return .error("#VALUE!") }
+                return .number(op == "-" ? -n : n)
+            })
+        case .percent(let inner):
+            let a = eval(inner)
+            guard isMulti(a) else { return scalarMode.eval(.percent(.value(scalar(a)))) }
+            return .array(elementwise([cells(a)]) { vs in
+                let v = vs[0]
+                if case .error = v { return v }
+                guard let n = number(v) else { return .error("#VALUE!") }
+                return .number(n / 100)
+            })
+        default:
+            return eval(e)
+        }
+    }
+
+    /// Functions that read whole ranges, and which of their arguments do (nil: all of them). The other
+    /// arguments are scalars, so an array there makes the function run once per element.
+    static func rangeArguments(_ name: String, count: Int) -> Set<Int>?? {
+        switch name {
+        case "SUM", "PRODUCT", "AVERAGE", "MIN", "MAX", "MEDIAN", "STDEV", "STDEV.S", "STDEV.P", "VAR", "VAR.S",
+             "VAR.P", "COUNT", "COUNTA", "COUNTBLANK", "AND", "OR", "XOR", "CONCAT":
+            return .some(nil)
+        case "TEXTJOIN": return Set(2..<max(2, count))
+        case "SUMIF", "AVERAGEIF", "COUNTIF": return [0, 2]
+        case "COUNTIFS": return Set(stride(from: 0, to: count, by: 2))
+        case "SUMIFS", "AVERAGEIFS", "MAXIFS", "MINIFS": return Set([0] + Array(stride(from: 1, to: count, by: 2)))
+        case "VLOOKUP", "HLOOKUP", "MATCH": return [1]
+        case "INDEX": return [0]
+        case "XLOOKUP": return [1, 2]
+        case "IF", "IFS", "IFERROR", "IFNA", "NOT", "TRUE", "FALSE", "SWITCH", "ABS", "ROUND", "ROUNDUP", "ROUNDDOWN",
+             "INT", "TRUNC", "MOD", "SQRT", "POWER", "EXP", "LN", "LOG10", "LOG", "PI", "SIGN", "CEILING", "FLOOR",
+             "MROUND", "LEN", "UPPER", "LOWER", "PROPER", "TRIM", "LEFT", "RIGHT", "MID", "CONCATENATE", "SUBSTITUTE",
+             "FIND", "SEARCH", "REPT", "EXACT", "VALUE", "TEXT", "TODAY", "NOW", "DATE", "YEAR", "MONTH", "DAY",
+             "WEEKDAY", "HOUR", "MINUTE", "SECOND", "DAYS", "ISBLANK", "ISNUMBER", "ISTEXT", "ISERROR", "ISNA", "NA":
+            return []
+        default: return .none  // unknown here: an array argument can't be handled
+        }
+    }
+
+    /// In array mode, runs a function once per element when an array reaches one of its scalar arguments.
+    /// Returns nil when no argument needs that, so the function runs normally.
+    func liftedCall(_ name: String, _ args: [Expr]) -> Result? {
+        let spec = Evaluator.rangeArguments(name, count: args.count)
+        if case .some(.none) = spec { return nil }  // every argument reads whole ranges
+        let rangeArgs = spec.flatMap { $0 } ?? []
+        var lifted: [Int: [[CellValue]]] = [:]
+        var fixed = args
+        for (i, a) in args.enumerated() where !rangeArgs.contains(i) {
+            if case .missing = a { continue }
+            let r = eval(a)
+            if isMulti(r) { lifted[i] = cells(r) } else { fixed[i] = .value(scalar(r)) }
+        }
+        if lifted.isEmpty { return .value(call(name, fixed)) }
+        guard spec != nil else { return .value(.error(unsupportedError)) }
+        let order = lifted.keys.sorted()
+        return .array(elementwise(order.map { lifted[$0]! }) { elements in
+            var each = fixed
+            for (k, i) in order.enumerated() { each[i] = .value(elements[k]) }
+            return call(name, each)
+        })
     }
 
     func sheetFor(_ r: FormulaRef) -> Int? {
@@ -74,6 +198,8 @@ struct Evaluator {
             // A multi-cell range used as a single value: take its first cell, like implicit intersection would
             // for the common case.
             return host.cellValue(sheet: s, row: rows.lowerBound, col: cols.lowerBound)
+        case .array(let g):
+            return g.first?.first ?? .empty
         }
     }
 
@@ -183,6 +309,9 @@ struct Evaluator {
             case .value(let v): out.append((v, false))
             case .range(let s, let rows, let cols):
                 for r in rows { for c in cols { out.append((host.cellValue(sheet: s, row: r, col: c), true)) } }
+            case .array(let g):
+                // A computed array counts like a range: SUM(IF(…)) skips the FALSEs.
+                for row in g { for v in row { out.append((v, true)) } }
             }
         }
         return out
@@ -210,11 +339,7 @@ struct Evaluator {
     enum Result2 { case success([Double]), failure(CellValue) }
 
     func grid(_ e: Expr) -> [[CellValue]]? {
-        switch eval(e) {
-        case .value(let v): return [[v]]
-        case .range(let s, let rows, let cols):
-            return rows.map { r in cols.map { c in host.cellValue(sheet: s, row: r, col: c) } }
-        }
+        cells(eval(e))
     }
 
     func arg(_ args: [Expr], _ i: Int) -> CellValue {

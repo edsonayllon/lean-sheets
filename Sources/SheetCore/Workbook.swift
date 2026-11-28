@@ -12,6 +12,11 @@ struct XLSXCell: Equatable {
     /// Lean Sheets can't evaluate array formulas, so it shows the file's result and writes them back as arrays.
     var arrayExtent: CellAddress?
     var array: Bool { arrayExtent != nil }
+    /// Whether Lean Sheets works the array formula out itself: true when, at open, its result matched the
+    /// file's for every cell. Otherwise it keeps showing the file's result.
+    var arrayLive = false
+    /// For a value cell inside a multi-cell array formula, where it sits in the array (row and column offset).
+    var arrayMember: CellAddress?
 }
 
 /// The parts of a worksheet's XML that Lean Sheets doesn't model, kept verbatim.
@@ -106,6 +111,8 @@ public final class Workbook: FormulaHost {
 
     private var memo: [Int: [CellAddress: CellValue]] = [:]
     private var inProgress = Set<Key>()
+    /// Whole results of array formulas, for the other cells of their range. Kept like `memo`.
+    private var arrayResults: [Key: [[CellValue]]] = [:]
     private var parsed: [String: Expr] = [:]
     private struct Key: Hashable { var sheet: Int; var cell: CellAddress }
 
@@ -140,7 +147,45 @@ public final class Workbook: FormulaHost {
     }
 
     public static func open(xlsx data: Data) throws -> Workbook {
-        try XLSXReader.read(data)
+        let book = try XLSXReader.read(data)
+        book.checkArrayFormulas()
+        return book
+    }
+
+    /// Works out every array formula and compares it with the result saved in the file. Those that match are
+    /// worked out live from then on; the rest keep showing the file's result, so an unedited file never gets a
+    /// value Lean Sheets computed differently from Excel.
+    func checkArrayFormulas() {
+        for s in sheets.indices {
+            guard let cells = sheets[s].xlsx?.cells else { continue }
+            for (a, cell) in cells where cell.array && cell.originalInput.hasPrefix("=") {
+                let expr = Formula.parse(String(cell.originalInput.dropFirst()))
+                let grid = Evaluator(host: self, sheet: s, arrayMode: true).evaluateArray(expr)
+                func at(_ r: Int, _ c: Int) -> CellValue {
+                    r < grid.count && c < grid[r].count ? grid[r][c] : .error("#N/A")
+                }
+                var live = Workbook.sameResult(at(0, 0), cell.originalValue)
+                let e = cell.arrayExtent ?? CellAddress(row: 0, col: 0)
+                for r in 0...e.row where live {
+                    for c in 0...e.col where live && (r > 0 || c > 0) {
+                        let m = cells[CellAddress(row: a.row + r, col: a.col + c)]
+                        live = Workbook.sameResult(at(r, c), m?.originalValue ?? .empty)
+                    }
+                }
+                sheets[s].xlsx?.cells[a]?.arrayLive = live
+            }
+        }
+        invalidate()
+    }
+
+    /// Whether a computed value matches the file's, allowing for rounding in the last digits.
+    static func sameResult(_ a: CellValue, _ b: CellValue) -> Bool {
+        switch (a, b) {
+        case (.number(let x), .number(let y)): return abs(x - y) <= 1e-9 * Swift.max(1, abs(x), abs(y))
+        case (.empty, .text("")), (.text(""), .empty): return true
+        case (.error(let x), _) where x == unsupportedError: return false
+        default: return a == b
+        }
     }
 
     /// How far the file that was opened reached, so a save doesn't add blank rows or columns left over from
@@ -196,6 +241,7 @@ public final class Workbook: FormulaHost {
         guard s >= 0, s < sheets.count else { return .error("#REF!") }
         let input = sheets[s].input(a)
         if input.isEmpty { return .empty }
+        if let v = arrayMemberValue(sheet: s, a, input: input) { return v }
         if let meta = sheets[s].xlsx?.cells[a], input == meta.originalInput, !input.hasPrefix("=") {
             return meta.originalValue
         }
@@ -208,10 +254,25 @@ public final class Workbook: FormulaHost {
             if !rich, let n = CellInput.looseNumber(t) { return .number(n) }
             return .text(t)
         case .formula(let body):
-            // An array formula works on whole ranges, which the evaluator doesn't; show the file's result.
-            if let meta = sheets[s].xlsx?.cells[a], meta.array, input == meta.originalInput { return meta.originalValue }
+            // An array formula Lean Sheets can't work out the way Excel did keeps the file's result.
+            if let meta = sheets[s].xlsx?.cells[a], meta.array, !meta.arrayLive, input == meta.originalInput {
+                return meta.originalValue
+            }
             return formulaValue(sheet: s, a, body: body)
         }
+    }
+
+    /// The value of an unedited cell inside a live multi-cell array formula: its place in the array's result.
+    private func arrayMemberValue(sheet s: Int, _ a: CellAddress, input: String) -> CellValue? {
+        guard let cells = sheets[s].xlsx?.cells, let meta = cells[a], let off = meta.arrayMember,
+              input == meta.originalInput else { return nil }
+        let anchor = CellAddress(row: a.row - off.row, col: a.col - off.col)
+        // The formula must still be there and still cover this cell (a sort can separate them).
+        guard anchor.row >= 0, anchor.col >= 0, let top = cells[anchor], top.arrayLive, let e = top.arrayExtent,
+              off.row <= e.row, off.col <= e.col, sheets[s].input(anchor).hasPrefix("=") else { return nil }
+        _ = value(sheet: s, anchor)
+        guard let grid = arrayResults[Key(sheet: s, cell: anchor)] else { return .error("#CIRC!") }
+        return off.row < grid.count && off.col < grid[off.row].count ? grid[off.row][off.col] : .error("#N/A")
     }
 
     private func formulaValue(sheet s: Int, _ a: CellAddress, body: String) -> CellValue {
@@ -238,7 +299,14 @@ public final class Workbook: FormulaHost {
             expr = Formula.parse(body)
             parsed[body] = expr
         }
-        var v = Evaluator(host: self, sheet: s).evaluate(expr)
+        var v: CellValue
+        if sheets[s].xlsx?.cells[a]?.array == true {
+            let grid = Evaluator(host: self, sheet: s, arrayMode: true).evaluateArray(expr)
+            v = grid.first?.first ?? .empty
+            if tooDeep == nil { arrayResults[key] = grid }
+        } else {
+            v = Evaluator(host: self, sheet: s).evaluate(expr)
+        }
         if v == .error(unsupportedError) {
             if let meta = sheets[s].xlsx?.cells[a], meta.originalInput == sheets[s].input(a), meta.originalValue != .empty {
                 v = meta.originalValue
@@ -346,6 +414,7 @@ public final class Workbook: FormulaHost {
 
     private func invalidate() {
         memo.removeAll(keepingCapacity: true)
+        arrayResults.removeAll()
         usedSizes.removeAll()
     }
 
