@@ -37,8 +37,10 @@ final class ColumnLayout {
 protocol GridViewDelegate: AnyObject {
     func gridSelectionDidChange(_ grid: GridView)
     func grid(_ grid: GridView, commit changes: [CellAddress: String], actionName: String)
+    /// Paste and Fill: copies put in cells, some of them array formulas (by the cell each lands in).
+    func grid(_ grid: GridView, paste changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], actionName: String)
     /// Cut cells pasted in the same workbook: move them, and the formulas that point at them.
-    func grid(_ grid: GridView, moveCells cells: [[String]], from block: CellRange, sheet: Int, to: CellAddress)
+    func grid(_ grid: GridView, moveCells cells: [[String]], arrays: [Workbook.ArrayCopy], from block: CellRange, sheet: Int, to: CellAddress)
     func grid(_ grid: GridView, editingTextDidChange text: String?)
     func gridContextMenu(_ grid: GridView) -> NSMenu?
     func gridDidChangeGeometry(_ grid: GridView)
@@ -661,7 +663,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         field.font = workbook.supportsFonts ? screenFont(cellFont(active), bold: headerRow && active.row == 0)
             : Theme.cellFont(zoom, bold: headerRow && active.row == 0)
         field.delegate = self
-        field.stringValue = initial ?? workbook.input(sheet: sheet, active)
+        field.stringValue = initial ?? workbook.shownInput(sheet: sheet, active)
         field.zPosition = 20
         editor = field
         editByTyping = byTyping
@@ -739,7 +741,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         guard let field = editor else { return }
         let text = field.stringValue
         finishEditing()
-        if text != workbook.input(sheet: sheet, active) {
+        if text != workbook.shownInput(sheet: sheet, active) {
             delegate?.grid(self, commit: [active: text], actionName: "Typing")
         }
     }
@@ -769,27 +771,22 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
 
     /// Puts the selection on the pasteboard. A cut is marked with the workbook, sheet and edit count, so pasting
     /// it back into the same, unchanged workbook moves the cells as Excel does (formulas that point at them
-    /// follow). A copy shifts relative references instead.
+    /// follow). A copy shifts relative references instead. Array formulas are listed, so they stay array
+    /// formulas where they're pasted.
     @discardableResult
     private func writeClipboard(cut: Bool) -> [String: Any] {
         let s = usedSelection
-        var inputs: [[String]] = []
+        let copied = workbook.copiedCells(sheet: sheet, s)
         var shown: [String] = []
         for r in s.rows {
-            var rowInputs: [String] = []
-            var rowShown: [String] = []
-            for c in s.cols {
-                let a = CellAddress(row: r, col: c)
-                rowInputs.append(workbook.input(sheet: sheet, a))
-                rowShown.append(workbook.display(sheet: sheet, a).text)
-            }
-            inputs.append(rowInputs)
+            let rowShown = s.cols.map { workbook.display(sheet: sheet, CellAddress(row: r, col: $0)).text }
             shown.append(rowShown.map { $0.contains("\t") || $0.contains("\n") ? "\"\($0.replacingOccurrences(of: "\"", with: "\"\""))\"" : $0 }.joined(separator: "\t"))
         }
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(shown.joined(separator: "\n"), forType: .string)
-        let payload: [String: Any] = ["row": s.start.row, "col": s.start.col, "cells": inputs, "cut": cut,
+        let payload: [String: Any] = ["row": s.start.row, "col": s.start.col, "cells": copied.cells,
+                                      "arrays": copied.arrays.map(\.list), "cut": cut,
                                       "doc": workbook.identifier, "sheet": sheet, "edits": workbook.editCount]
         if let data = try? JSONSerialization.data(withJSONObject: payload) { pb.setData(data, forType: GridView.cellsType) }
         return payload
@@ -811,12 +808,16 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
     @objc func paste(_ sender: Any?) {
         let pb = NSPasteboard.general
         var block: [[String]] = []
+        var copies: [Workbook.ArrayCopy] = []
         var origin: CellAddress?
         var isCut = false
         if let data = pb.data(forType: GridView.cellsType),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let cells = obj["cells"] as? [[String]], let r = obj["row"] as? Int, let c = obj["col"] as? Int {
             block = cells
+            copies = (obj["arrays"] as? [[Int]] ?? []).compactMap { Workbook.ArrayCopy(list: $0) }
+            // The mark on a formula that spills means something only in the workbook it came from.
+            if obj["doc"] as? String != workbook.identifier { for i in copies.indices { copies[i].spill = nil } }
             origin = CellAddress(row: r, col: c)
             isCut = obj["cut"] as? Bool == true
             // A cut from this workbook with nothing changed since: move the cells, like Excel.
@@ -825,13 +826,13 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                 let width = max(1, cells.map(\.count).max() ?? 1)
                 let moved = CellRange(CellAddress(row: r, col: c), CellAddress(row: r + cells.count - 1, col: c + width - 1))
                 let to = selection.start
-                delegate?.grid(self, moveCells: cells, from: moved, sheet: from, to: to)
+                delegate?.grid(self, moveCells: cells, arrays: copies, from: moved, sheet: from, to: to)
                 // Pasting again copies from the new place: the cells as they are there now, since the move
                 // rewrote the references between them.
+                let landed = workbook.copiedCells(sheet: sheet, CellRange(to, CellAddress(row: to.row + cells.count - 1, col: to.col + width - 1)))
                 var payload = obj
-                payload["cells"] = (0..<cells.count).map { dr in
-                    (0..<width).map { dc in workbook.input(sheet: sheet, CellAddress(row: to.row + dr, col: to.col + dc)) }
-                }
+                payload["cells"] = landed.cells
+                payload["arrays"] = landed.arrays.map(\.list)
                 payload["cut"] = false
                 payload["row"] = to.row
                 payload["col"] = to.col
@@ -855,6 +856,15 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         let fill = mode == .cells && (s.rowCount % block.count == 0) && (s.colCount % max(1, block[0].count) == 0)
         let rows = fill ? s.rowCount : block.count
         let cols = fill ? s.colCount : (block.map(\.count).max() ?? 1)
+        // Each copy of the block has its array formulas in the same places.
+        var arrays: [CellAddress: Workbook.ArrayCopy] = [:]
+        for copy in copies {
+            for dr in stride(from: 0, to: rows, by: block.count) {
+                for dc in stride(from: 0, to: cols, by: max(1, block[0].count)) {
+                    arrays[CellAddress(row: s.start.row + dr + copy.row, col: s.start.col + dc + copy.col)] = copy
+                }
+            }
+        }
         for dr in 0..<rows {
             for dc in 0..<cols {
                 let src = block[dr % block.count]
@@ -870,7 +880,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                 }
             }
         }
-        delegate?.grid(self, commit: changes, actionName: "Paste")
+        delegate?.grid(self, paste: changes, arrays: arrays, actionName: "Paste")
         select(s.start, animated: false, scroll: false)
         select(CellAddress(row: s.start.row + rows - 1, col: s.start.col + cols - 1), extend: true, animated: true, scroll: false)
     }
@@ -881,28 +891,27 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
     private func fill(down: Bool) {
         let s = usedSelection
         var changes: [CellAddress: String] = [:]
+        var arrays: [CellAddress: Workbook.ArrayCopy] = [:]
+        // Each cell is a copy of the first one in its column or row; a copy of an array formula is one too.
+        func copy(_ src: CellAddress, to cells: [CellAddress]) {
+            let copied = workbook.copiedCells(sheet: sheet, CellRange(src, src))
+            for to in cells {
+                changes[to] = Workbook.copiedInput(copied.cells[0][0], from: src, to: to)
+                arrays[to] = copied.arrays.first
+            }
+        }
         if down {
             guard s.rowCount > 1 else { return }
             for c in s.cols {
-                let src = CellAddress(row: s.start.row, col: c)
-                let input = workbook.input(sheet: sheet, src)
-                for r in (s.start.row + 1)...s.end.row {
-                    let to = CellAddress(row: r, col: c)
-                    changes[to] = Workbook.copiedInput(input, from: src, to: to)
-                }
+                copy(CellAddress(row: s.start.row, col: c), to: ((s.start.row + 1)...s.end.row).map { CellAddress(row: $0, col: c) })
             }
         } else {
             guard s.colCount > 1 else { return }
             for r in s.rows {
-                let src = CellAddress(row: r, col: s.start.col)
-                let input = workbook.input(sheet: sheet, src)
-                for c in (s.start.col + 1)...s.end.col {
-                    let to = CellAddress(row: r, col: c)
-                    changes[to] = Workbook.copiedInput(input, from: src, to: to)
-                }
+                copy(CellAddress(row: r, col: s.start.col), to: ((s.start.col + 1)...s.end.col).map { CellAddress(row: r, col: $0) })
             }
         }
-        if !changes.isEmpty { delegate?.grid(self, commit: changes, actionName: down ? "Fill Down" : "Fill Right") }
+        if !changes.isEmpty { delegate?.grid(self, paste: changes, arrays: arrays, actionName: down ? "Fill Down" : "Fill Right") }
     }
 
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {

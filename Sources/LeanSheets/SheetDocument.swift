@@ -139,6 +139,18 @@ final class SheetDocument: NSDocument {
     // MARK: Editing (every change goes through here, so it can be undone)
 
     func setInputs(_ changes: [CellAddress: String], sheet: Int, actionName: String) {
+        // A cell of an array formula's range typed back to the number the file had: nothing in its text
+        // changes, so it's taken out of the range, and undo restores the workbook.
+        let typedBack = workbook.typedBackToFileValue(changes, sheet: sheet)
+        if !typedBack.isEmpty {
+            perform(actionName, sheet: sheet) { book in
+                book.detachFromArrays(sheet: sheet, typedBack)
+                book.setInputs(sheet: sheet, book.withArrayResults(changes, sheet: sheet))
+            }
+            return
+        }
+        // Clearing an array formula also leaves its results in the rest of its range.
+        let changes = workbook.withArrayResults(changes, sheet: sheet)
         var old: [CellAddress: String] = [:]
         for a in changes.keys { old[a] = workbook.input(sheet: sheet, a) }
         guard old != changes else { return }
@@ -148,6 +160,16 @@ final class SheetDocument: NSDocument {
         }
         undoManager?.setActionName(actionName)
         onChange?(sheet, Array(changes.keys))
+    }
+
+    /// Paste and Fill. Where array formulas come or go, more changes than what's typed in the cells, so undo
+    /// restores the workbook as it was.
+    func paste(_ changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], sheet: Int, actionName: String) {
+        guard !arrays.isEmpty || workbook.coversArrayFormulas(sheet: sheet, changes.keys) else {
+            setInputs(changes, sheet: sheet, actionName: actionName)
+            return
+        }
+        perform(actionName, sheet: sheet) { $0.paste(sheet: sheet, changes, arrays: arrays) }
     }
 
     /// A change to the sheet's shape (insert, delete, sort, widths). Undo restores the whole workbook as it was.

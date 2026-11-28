@@ -142,15 +142,19 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         sheetDocument?.setInputs(changes, sheet: sheetIndex, actionName: actionName)
     }
 
-    func grid(_ grid: GridView, moveCells cells: [[String]], from block: CellRange, sheet: Int, to: CellAddress) {
+    func grid(_ grid: GridView, paste changes: [CellAddress: String], arrays: [CellAddress: Workbook.ArrayCopy], actionName: String) {
+        sheetDocument?.paste(changes, arrays: arrays, sheet: sheetIndex, actionName: actionName)
+    }
+
+    func grid(_ grid: GridView, moveCells cells: [[String]], arrays: [Workbook.ArrayCopy], from block: CellRange, sheet: Int, to: CellAddress) {
         let onto = sheetIndex
         sheetDocument?.perform("Paste", sheet: onto) { book in
-            book.moveCells(cells, from: block, sheet: sheet, to: to, sheet: onto)
+            book.moveCells(cells, arrays: arrays, from: block, sheet: sheet, to: to, sheet: onto)
         }
     }
 
     func grid(_ grid: GridView, editingTextDidChange text: String?) {
-        formulaField.stringValue = text ?? workbook.input(sheet: sheetIndex, grid.active)
+        formulaField.stringValue = text ?? workbook.shownInput(sheet: sheetIndex, grid.active)
     }
 
     func gridDidChangeGeometry(_ grid: GridView) {
@@ -201,7 +205,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         case .all: refField.stringValue = "All"
         }
         if window?.firstResponder !== formulaField.currentEditor(), !grid.isEditing {
-            formulaField.stringValue = workbook.input(sheet: sheetIndex, grid.active)
+            formulaField.stringValue = workbook.shownInput(sheet: sheetIndex, grid.active)
         }
     }
 
@@ -210,14 +214,14 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             switch selector {
             case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)):
                 let text = formulaField.stringValue
-                if text != workbook.input(sheet: sheetIndex, grid.active) {
+                if text != workbook.shownInput(sheet: sheetIndex, grid.active) {
                     sheetDocument?.setInputs([grid.active: text], sheet: sheetIndex, actionName: "Typing")
                 }
                 window?.makeFirstResponder(grid)
                 if selector == #selector(NSResponder.insertNewline(_:)) { grid.insertNewline(nil) } else { grid.insertTab(nil) }
                 return true
             case #selector(NSResponder.cancelOperation(_:)):
-                formulaField.stringValue = workbook.input(sheet: sheetIndex, grid.active)
+                formulaField.stringValue = workbook.shownInput(sheet: sheetIndex, grid.active)
                 window?.makeFirstResponder(grid)
                 return true
             default:
