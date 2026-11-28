@@ -289,7 +289,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         guard let window else { return }
         let alert = NSAlert()
         alert.messageText = "Find and Replace"
-        alert.informativeText = "Replaces text in every cell of “\(workbook.sheets[sheetIndex].name)”. You can undo it."
+        alert.informativeText = "Replaces text in every cell of “\(workbook.sheets[sheetIndex].name)” except formulas. You can undo it."
         let find = NSTextField(frame: NSRect(x: 0, y: 32, width: 280, height: 24))
         find.placeholderString = "Find"
         find.stringValue = query
@@ -308,7 +308,20 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             self.sheetDocument?.perform("Replace All", sheet: self.sheetIndex) { book in
                 count = book.replaceAll(sheet: self.sheetIndex, find.stringValue, with: replace.stringValue)
             }
-            self.content.bottomBar.setStatus(count == 0 ? "No cells contain “\(find.stringValue)”" : "Replaced in \(count) cell\(count == 1 ? "" : "s")")
+            let status: String
+            if count > 0 {
+                status = "Replaced in \(count) cell\(count == 1 ? "" : "s")"
+            } else {
+                let matches = self.workbook.allMatches(sheet: self.sheetIndex, find.stringValue)
+                if matches.isEmpty {
+                    status = "No cells contain “\(find.stringValue)”"
+                } else if matches.allSatisfy({ self.workbook.isFormula(sheet: self.sheetIndex, $0) }) {
+                    status = "Only formulas contain “\(find.stringValue)”, and Replace All leaves formulas alone"
+                } else {
+                    status = "Nothing changed"
+                }
+            }
+            self.content.bottomBar.setStatus(status)
         }
     }
 

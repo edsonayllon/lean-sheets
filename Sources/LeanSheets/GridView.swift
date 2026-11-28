@@ -765,8 +765,8 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
 
     @objc func copy(_ sender: Any?) { writeClipboard(cut: false) }
 
-    /// Puts the selection on the pasteboard. A cut is marked so pasting moves formulas as they are, keeping
-    /// their references on the same cells (as Excel does), where a copy shifts relative references.
+    /// Puts the selection on the pasteboard. A cut is marked so pasting moves formulas as Excel does: references
+    /// inside the cut block follow it and the rest stay put. A copy shifts relative references instead.
     private func writeClipboard(cut: Bool) {
         let s = usedSelection
         var inputs: [[String]] = []
@@ -798,11 +798,13 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         let pb = NSPasteboard.general
         var block: [[String]] = []
         var origin: CellAddress?
+        var isCut = false
         if let data = pb.data(forType: GridView.cellsType),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let cells = obj["cells"] as? [[String]], let r = obj["row"] as? Int, let c = obj["col"] as? Int {
             block = cells
-            if obj["cut"] as? Bool != true { origin = CellAddress(row: r, col: c) }
+            origin = CellAddress(row: r, col: c)
+            isCut = obj["cut"] as? Bool == true
         } else if let text = pb.string(forType: .string) {
             block = CSV.pastedBlock(text)
         }
@@ -818,7 +820,11 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                 let src = block[dr % block.count]
                 let value = dc % max(1, src.count) < src.count ? src[dc % max(1, src.count)] : ""
                 let to = CellAddress(row: s.start.row + dr, col: s.start.col + dc)
-                if let origin {
+                if let origin, isCut {
+                    let moved = CellRange(origin, CellAddress(row: origin.row + block.count - 1,
+                                                              col: origin.col + max(1, block.map(\.count).max() ?? 1) - 1))
+                    changes[to] = Workbook.movedInput(value, block: moved, rows: s.start.row - origin.row, cols: s.start.col - origin.col)
+                } else if let origin {
                     let from = CellAddress(row: origin.row + dr % block.count, col: origin.col + dc % max(1, src.count))
                     changes[to] = Workbook.copiedInput(value, from: from, to: to)
                 } else {
