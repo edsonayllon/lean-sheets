@@ -435,4 +435,16 @@ final class ArrayCellsTests: XCTestCase {
         }
     }
 
+    func testACellOfARangeTheFileLeftOutIsStillPartOfIt() throws {
+        // D5:D7, with no cell for D7 in the file.
+        let w = try book("<row r=\"5\"><c r=\"D5\"><f t=\"array\" ref=\"D5:D7\">NOTYET(A1:A3)</f><v>7</v></c></row>"
+            + "<row r=\"6\"><c r=\"D6\"><v>8</v></c></row>")
+        let before = try sheet2(w)
+        XCTAssertEqual(w.arrayFormula(splitBy: .inputs([a("D7"): "5"]), sheet: 1), r("D5:D7"))
+        XCTAssertFalse(w.setInput(sheet: 1, a("D7"), "5"))
+        XCTAssertFalse(w.paste(sheet: 1, [a("D7"): "5", a("D8"): "6"]))
+        XCTAssertEqual(try sheet2(w), before)  // and saving doesn't add a cell for it
+        XCTAssertTrue(w.setInputs(sheet: 1, [a("D5"): "", a("D6"): ""]))  // all of it that holds anything
+        XCTAssertTrue(w.setInput(sheet: 1, a("D7"), "5"))
+    }
 }

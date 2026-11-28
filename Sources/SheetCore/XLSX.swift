@@ -378,11 +378,16 @@ enum XLSXReader {
         }
         sheet.rows = rows
         // The other cells of a multi-cell array formula hold only values; mark them so they follow the formula.
+        // A cell of the range the file left out is marked too, so the whole range is known as the array's (up
+        // to a size no real array formula has; past it, only the cells the file has are marked).
         for (anchor, cell) in state.cells {
             guard let e = cell.arrayExtent, e != CellAddress(row: 0, col: 0) else { continue }
+            let all = (e.row + 1) * (e.col + 1) <= 100_000
             for r in 0...e.row {
                 for c in 0...e.col where r > 0 || c > 0 {
-                    state.cells[CellAddress(row: anchor.row + r, col: anchor.col + c)]?.arrayMember = CellAddress(row: r, col: c)
+                    let at = CellAddress(row: anchor.row + r, col: anchor.col + c)
+                    if all, state.cells[at] == nil { state.cells[at] = XLSXCell.arriving(over: nil, input: "", value: .empty) }
+                    state.cells[at]?.arrayMember = CellAddress(row: r, col: c)
                 }
             }
         }
