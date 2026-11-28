@@ -1,0 +1,504 @@
+import AppKit
+import SheetCore
+
+extension NSToolbarItem.Identifier {
+    static let cellRef = NSToolbarItem.Identifier("cellRef")
+    static let formula = NSToolbarItem.Identifier("formula")
+    static let insert = NSToolbarItem.Identifier("insert")
+    static let sort = NSToolbarItem.Identifier("sort")
+    static let search = NSToolbarItem.Identifier("search")
+}
+
+/// One window per document: toolbar with the formula bar, the grid, and the bottom bar.
+final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, GridViewDelegate,
+    SheetContentDelegate, NSTextFieldDelegate, NSSearchFieldDelegate, NSMenuItemValidation {
+    let content = SheetContentView(frame: NSRect(x: 0, y: 0, width: 1120, height: 720))
+    var grid: GridView { content.grid }
+    private weak var sheetOwner: SheetDocument?
+    var sheetDocument: SheetDocument? { (document as? SheetDocument) ?? sheetOwner }
+    var workbook: Workbook { sheetDocument?.workbook ?? grid.workbook }
+    private(set) var sheetIndex = 0
+
+    private let refField = NSTextField(labelWithString: "A1")
+    private let formulaField = NSTextField()
+    private weak var searchField: NSSearchField?
+    private var query = ""
+
+    init(document: SheetDocument) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.minSize = NSSize(width: 520, height: 320)
+        window.toolbarStyle = .unified
+        window.contentView = content
+        window.tabbingMode = .preferred
+        sheetOwner = document
+        super.init(window: window)
+        window.delegate = self
+        shouldCascadeWindows = true
+        if !window.setFrameUsingName("LeanSheetsWindow") { window.center() }
+
+        let toolbar = NSToolbar(identifier: "SheetToolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = true
+        toolbar.autosavesConfiguration = true
+        window.toolbar = toolbar
+
+        refField.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        refField.textColor = Theme.secondaryText
+        refField.alignment = .center
+        refField.lineBreakMode = .byTruncatingMiddle
+        formulaField.placeholderString = "Value or =formula"
+        formulaField.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        formulaField.delegate = self
+        formulaField.bezelStyle = .roundedBezel
+        formulaField.lineBreakMode = .byTruncatingTail
+        formulaField.cell?.isScrollable = true
+        formulaField.usesSingleLineMode = true
+
+        content.delegate = self
+        grid.delegate = self
+        content.bottomBar.onSelectSheet = { [weak self] i in self?.showSheet(i) }
+        let zoom = UserDefaults.standard.double(forKey: "zoom")
+        if zoom > 0 { grid.zoom = CGFloat(zoom) }
+
+        document.onChange = { [weak self] sheet, cells in self?.documentChanged(sheet: sheet, cells: cells) }
+        document.onReload = { [weak self] in self?.reloadAll() }
+        reloadAll()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func windowDidLoad() {
+        super.windowDidLoad()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        window?.makeFirstResponder(grid)
+    }
+
+    func windowDidResize(_ notification: Notification) { window?.saveFrame(usingName: "LeanSheetsWindow") }
+    func windowDidMove(_ notification: Notification) { window?.saveFrame(usingName: "LeanSheetsWindow") }
+
+    // MARK: Loading
+
+    func reloadAll() {
+        grid.workbook = workbook
+        showSheet(min(sheetDocument?.currentSheet ?? 0, workbook.sheets.count - 1), force: true)
+    }
+
+    func showSheet(_ index: Int, force: Bool = false) {
+        guard force || index != sheetIndex else { return }
+        if grid.isEditing { grid.commitEditing() }
+        sheetIndex = index
+        sheetDocument?.currentSheet = index
+        grid.workbook = workbook
+        grid.sheet = index
+        grid.headerRow = workbook.hasHeaderRow(sheet: index)
+        grid.fitColumnsToContent()
+        grid.reloadData()
+        grid.select(CellAddress(row: 0, col: 0), animated: false)
+        grid.scroll(.zero)
+        content.bottomBar.setSheets(workbook.sheets.map(\.name), selected: index)
+        content.refreshHeaders()
+        updateMatches()
+        updateStatus()
+    }
+
+    private func documentChanged(sheet: Int, cells: [CellAddress]?) {
+        if sheet != sheetIndex { showSheet(sheet) }
+        grid.workbook = workbook
+        grid.headerRow = workbook.hasHeaderRow(sheet: sheetIndex)
+        grid.reloadData(keepSize: true)
+        content.refreshHeaders()
+        content.bottomBar.setSheets(workbook.sheets.map(\.name), selected: sheetIndex)
+        if let cells, !cells.isEmpty {
+            // Undo and redo bring the cells they change into view and select them.
+            if let um = sheetDocument?.undoManager, um.isUndoing || um.isRedoing {
+                let rows = cells.map(\.row), cols = cells.map(\.col)
+                grid.select(CellAddress(row: rows.min()!, col: cols.min()!), animated: true)
+                grid.select(CellAddress(row: rows.max()!, col: cols.max()!), extend: true, animated: true, scroll: false)
+            }
+            grid.pulse(cells)
+        }
+        updateFormulaBar()
+        updateMatches()
+        updateStatus()
+    }
+
+    // MARK: Grid delegate
+
+    func gridSelectionDidChange(_ grid: GridView) {
+        content.refreshHeaders()
+        updateFormulaBar()
+        updateStatus()
+    }
+
+    func grid(_ grid: GridView, commit changes: [CellAddress: String], actionName: String) {
+        sheetDocument?.setInputs(changes, sheet: sheetIndex, actionName: actionName)
+    }
+
+    func grid(_ grid: GridView, editingTextDidChange text: String?) {
+        formulaField.stringValue = text ?? workbook.input(sheet: sheetIndex, grid.active)
+    }
+
+    func gridDidChangeGeometry(_ grid: GridView) {
+        content.needsLayout = true
+        content.refreshHeaders()
+    }
+
+    func gridContextMenu(_ grid: GridView) -> NSMenu? {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) { menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self }
+        menu.addItem(withTitle: "Cut", action: #selector(GridView.cut(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Copy", action: #selector(GridView.copy(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Paste", action: #selector(GridView.paste(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Clear", action: #selector(GridView.delete(_:)), keyEquivalent: "")
+        menu.addItem(.separator())
+        let rows = grid.usedSelection.rowCount, cols = grid.usedSelection.colCount
+        add(rows > 1 ? "Insert \(rows) Rows Above" : "Insert Row Above", #selector(insertRowAbove(_:)))
+        add(rows > 1 ? "Insert \(rows) Rows Below" : "Insert Row Below", #selector(insertRowBelow(_:)))
+        add(cols > 1 ? "Insert \(cols) Columns Before" : "Insert Column Before", #selector(insertColumnBefore(_:)))
+        add(cols > 1 ? "Insert \(cols) Columns After" : "Insert Column After", #selector(insertColumnAfter(_:)))
+        menu.addItem(.separator())
+        add(rows > 1 ? "Delete \(rows) Rows" : "Delete Row", #selector(deleteRows(_:)))
+        add(cols > 1 ? "Delete \(cols) Columns" : "Delete Column", #selector(deleteColumns(_:)))
+        menu.addItem(.separator())
+        add("Sort Ascending", #selector(sortAscending(_:)))
+        add("Sort Descending", #selector(sortDescending(_:)))
+        return menu
+    }
+
+    // MARK: Content delegate
+
+    func content(_ view: SheetContentView, setWidth width: CGFloat?, forColumn column: Int) {
+        sheetDocument?.perform("Column Width", sheet: sheetIndex) { book in
+            book.setColumnWidth(sheet: sheetIndex, column: column, width: width.map { Double($0) })
+        }
+    }
+
+    func content(_ view: SheetContentView, didSelectSheet index: Int) { showSheet(index) }
+
+    // MARK: Formula bar
+
+    private func updateFormulaBar() {
+        let s = grid.selection
+        switch grid.selectionMode {
+        case .cells: refField.stringValue = s.description
+        case .columns: refField.stringValue = "\(CellAddress.columnName(s.start.col)):\(CellAddress.columnName(s.end.col))"
+        case .rows: refField.stringValue = "\(s.start.row + 1):\(s.end.row + 1)"
+        case .all: refField.stringValue = "All"
+        }
+        if window?.firstResponder !== formulaField.currentEditor(), !grid.isEditing {
+            formulaField.stringValue = workbook.input(sheet: sheetIndex, grid.active)
+        }
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if control === formulaField {
+            switch selector {
+            case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)):
+                let text = formulaField.stringValue
+                if text != workbook.input(sheet: sheetIndex, grid.active) {
+                    sheetDocument?.setInputs([grid.active: text], sheet: sheetIndex, actionName: "Typing")
+                }
+                window?.makeFirstResponder(grid)
+                if selector == #selector(NSResponder.insertNewline(_:)) { grid.insertNewline(nil) } else { grid.insertTab(nil) }
+                return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                formulaField.stringValue = workbook.input(sheet: sheetIndex, grid.active)
+                window?.makeFirstResponder(grid)
+                return true
+            default:
+                return false
+            }
+        }
+        if control === searchField {
+            switch selector {
+            case #selector(NSResponder.insertNewline(_:)):
+                findNext(nil)
+                return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                searchField?.stringValue = ""
+                query = ""
+                updateMatches()
+                updateStatus()
+                window?.makeFirstResponder(grid)
+                return true
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
+    func controlTextDidBeginEditing(_ obj: Notification) {
+        if obj.object as AnyObject === formulaField, grid.isEditing { grid.commitEditing() }
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        if obj.object as AnyObject === searchField {
+            query = searchField?.stringValue ?? ""
+            updateMatches()
+            updateStatus()
+        }
+    }
+
+    // MARK: Find
+
+    private func updateMatches() {
+        grid.matches = query.isEmpty ? [] : Set(workbook.allMatches(sheet: sheetIndex, query))
+    }
+
+    @objc func focusSearch(_ sender: Any?) {
+        if let field = searchField {
+            window?.makeFirstResponder(field)
+        } else if let item = window?.toolbar?.items.first(where: { $0.itemIdentifier == .search }) as? NSSearchToolbarItem {
+            item.beginSearchInteraction()
+        }
+    }
+
+    @objc func findNext(_ sender: Any?) { find(backwards: false) }
+    @objc func findPrevious(_ sender: Any?) { find(backwards: true) }
+
+    @objc func useSelectionForFind(_ sender: Any?) {
+        let text = workbook.display(sheet: sheetIndex, grid.active).text
+        guard !text.isEmpty else { return }
+        query = text
+        searchField?.stringValue = text
+        updateMatches()
+        updateStatus()
+    }
+
+    private func find(backwards: Bool) {
+        guard !query.isEmpty else { focusSearch(nil); return }
+        if let hit = workbook.find(sheet: sheetIndex, query, after: grid.active, backwards: backwards) {
+            grid.select(hit)
+            window?.makeFirstResponder(grid)
+            grid.pulse([hit])
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    @objc func findAndReplace(_ sender: Any?) {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = "Find and Replace"
+        alert.informativeText = "Replaces text in every cell of “\(workbook.sheets[sheetIndex].name)”. You can undo it."
+        let find = NSTextField(frame: NSRect(x: 0, y: 32, width: 280, height: 24))
+        find.placeholderString = "Find"
+        find.stringValue = query
+        let replace = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        replace.placeholderString = "Replace with"
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 56))
+        box.addSubview(find)
+        box.addSubview(replace)
+        alert.accessoryView = box
+        alert.addButton(withTitle: "Replace All")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = find.stringValue.isEmpty ? find : replace
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn, !find.stringValue.isEmpty else { return }
+            var count = 0
+            self.sheetDocument?.perform("Replace All", sheet: self.sheetIndex) { book in
+                count = book.replaceAll(sheet: self.sheetIndex, find.stringValue, with: replace.stringValue)
+            }
+            self.content.bottomBar.setStatus(count == 0 ? "No cells contain “\(find.stringValue)”" : "Replaced in \(count) cell\(count == 1 ? "" : "s")")
+        }
+    }
+
+    // MARK: Status
+
+    private func updateStatus() {
+        if !query.isEmpty {
+            let n = grid.matches.count
+            content.bottomBar.setStatus(n == 0 ? "No matches" : "\(n) match\(n == 1 ? "" : "es")")
+            return
+        }
+        let s = grid.usedSelection
+        if !s.isSingle && s.rowCount * s.colCount <= 2_000_000 {
+            var sum = 0.0, count = 0, filled = 0
+            var lo = Double.infinity, hi = -Double.infinity
+            for r in s.rows {
+                for c in s.cols {
+                    let a = CellAddress(row: r, col: c)
+                    if workbook.input(sheet: sheetIndex, a).isEmpty { continue }
+                    filled += 1
+                    if case .number(let n) = workbook.value(sheet: sheetIndex, a) {
+                        sum += n; count += 1; lo = min(lo, n); hi = max(hi, n)
+                    }
+                }
+            }
+            func f(_ n: Double) -> String { NumberFormat.format(n, code: abs(n) >= 1e15 ? "0.00E+00" : "#,##0.##########") }
+            if count > 0 {
+                content.bottomBar.setStatus("Sum \(f(sum))    Average \(f(sum / Double(count)))    Min \(f(lo))    Max \(f(hi))    Count \(filled)")
+            } else {
+                content.bottomBar.setStatus(filled == 0 ? "Empty" : "Count \(filled)")
+            }
+            return
+        }
+        let used = workbook.usedSize(sheet: sheetIndex)
+        let rows = NumberFormat.format(Double(used.rows), code: "#,##0"), cols = NumberFormat.format(Double(used.cols), code: "#,##0")
+        content.bottomBar.setStatus(used.rows == 0 ? "Empty sheet" : "\(rows) row\(used.rows == 1 ? "" : "s") × \(cols) column\(used.cols == 1 ? "" : "s")")
+    }
+
+    // MARK: Table actions
+
+    @objc func insertRowAbove(_ sender: Any?) { insertRows(below: false) }
+    @objc func insertRowBelow(_ sender: Any?) { insertRows(below: true) }
+    @objc func insertColumnBefore(_ sender: Any?) { insertColumns(after: false) }
+    @objc func insertColumnAfter(_ sender: Any?) { insertColumns(after: true) }
+
+    private func insertRows(below: Bool) {
+        if grid.isEditing { grid.commitEditing() }
+        let s = grid.usedSelection
+        let at = below ? s.end.row + 1 : s.start.row
+        let n = s.rowCount
+        sheetDocument?.perform(n > 1 ? "Insert Rows" : "Insert Row", sheet: sheetIndex) { $0.insertRows(sheet: sheetIndex, at: at, count: n) }
+        grid.selectRows(at, at + n - 1)
+        grid.pulse((at..<(at + n)).flatMap { r in (0..<max(1, workbook.usedSize(sheet: sheetIndex).cols)).map { CellAddress(row: r, col: $0) } })
+    }
+
+    private func insertColumns(after: Bool) {
+        if grid.isEditing { grid.commitEditing() }
+        let s = grid.usedSelection
+        let at = after ? s.end.col + 1 : s.start.col
+        let n = s.colCount
+        sheetDocument?.perform(n > 1 ? "Insert Columns" : "Insert Column", sheet: sheetIndex) { $0.insertColumns(sheet: sheetIndex, at: at, count: n) }
+        grid.selectColumns(at, at + n - 1)
+    }
+
+    @objc func deleteRows(_ sender: Any?) {
+        if grid.isEditing { grid.cancelEditing() }
+        let s = grid.usedSelection
+        sheetDocument?.perform(s.rowCount > 1 ? "Delete Rows" : "Delete Row", sheet: sheetIndex) {
+            $0.deleteRows(sheet: sheetIndex, at: s.start.row, count: s.rowCount)
+        }
+        grid.select(CellAddress(row: s.start.row, col: grid.active.col))
+    }
+
+    @objc func deleteColumns(_ sender: Any?) {
+        if grid.isEditing { grid.cancelEditing() }
+        let s = grid.usedSelection
+        sheetDocument?.perform(s.colCount > 1 ? "Delete Columns" : "Delete Column", sheet: sheetIndex) {
+            $0.deleteColumns(sheet: sheetIndex, at: s.start.col, count: s.colCount)
+        }
+        grid.select(CellAddress(row: grid.active.row, col: s.start.col))
+    }
+
+    @objc func sortAscending(_ sender: Any?) { sort(ascending: true) }
+    @objc func sortDescending(_ sender: Any?) { sort(ascending: false) }
+
+    /// Sorts whole rows by the selected column. A title row stays on top.
+    private func sort(ascending: Bool) {
+        if grid.isEditing { grid.commitEditing() }
+        let s = grid.usedSelection
+        let used = workbook.usedSize(sheet: sheetIndex)
+        var rows: Range<Int>
+        if grid.selectionMode == .cells && s.rowCount > 1 {
+            rows = s.start.row..<(s.end.row + 1)
+        } else {
+            rows = (workbook.hasHeaderRow(sheet: sheetIndex) ? 1 : 0)..<used.rows
+        }
+        guard rows.count > 1 else { NSSound.beep(); return }
+        let column = grid.active.col
+        sheetDocument?.perform("Sort", sheet: sheetIndex) { $0.sortRows(sheet: sheetIndex, rows: rows, by: column, ascending: ascending) }
+        grid.pulse(rows.prefix(200).map { CellAddress(row: $0, col: column) })
+    }
+
+    @objc func sortMenu(_ sender: NSSegmentedControl) {
+        sort(ascending: sender.selectedSegment == 0)
+    }
+
+    // MARK: View
+
+    @objc func zoomIn(_ sender: Any?) { setZoom(grid.zoom * 1.15) }
+    @objc func zoomOut(_ sender: Any?) { setZoom(grid.zoom / 1.15) }
+    @objc func actualSize(_ sender: Any?) { setZoom(1) }
+
+    private func setZoom(_ z: CGFloat) {
+        let z = min(3, max(0.5, (z * 100).rounded() / 100))
+        if grid.isEditing { grid.commitEditing() }
+        grid.zoom = z
+        UserDefaults.standard.set(Double(z), forKey: "zoom")
+        content.needsLayout = true
+        content.refreshHeaders()
+        grid.scrollToCell(grid.active)
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(findNext(_:)), #selector(findPrevious(_:)): return !query.isEmpty
+        case #selector(deleteRows(_:)), #selector(deleteColumns(_:)), #selector(sortAscending(_:)), #selector(sortDescending(_:)):
+            return workbook.usedSize(sheet: sheetIndex).rows > 0
+        case #selector(actualSize(_:)): return grid.zoom != 1
+        default: return true
+        }
+    }
+
+    // MARK: Toolbar
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.cellRef, .formula, .insert, .sort, .search]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.cellRef, .formula, .insert, .sort, .search, .flexibleSpace, .space]
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        switch id {
+        case .cellRef:
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Cell"
+            item.view = refField
+            refField.translatesAutoresizingMaskIntoConstraints = false
+            refField.widthAnchor.constraint(equalToConstant: 72).isActive = true
+            return item
+        case .formula:
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Formula"
+            item.view = formulaField
+            item.visibilityPriority = .high
+            formulaField.translatesAutoresizingMaskIntoConstraints = false
+            formulaField.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
+            formulaField.widthAnchor.constraint(lessThanOrEqualToConstant: 1400).isActive = true
+            return item
+        case .insert:
+            let item = NSMenuToolbarItem(itemIdentifier: id)
+            item.label = "Insert"
+            item.toolTip = "Insert rows or columns"
+            item.image = NSImage(systemSymbolName: "plus.rectangle.on.rectangle", accessibilityDescription: "Insert")
+            let menu = NSMenu()
+            for (title, action) in [("Row Above", #selector(insertRowAbove(_:))), ("Row Below", #selector(insertRowBelow(_:))),
+                                    ("Column Before", #selector(insertColumnBefore(_:))), ("Column After", #selector(insertColumnAfter(_:)))] {
+                menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+            }
+            item.menu = menu
+            item.showsIndicator = true
+            return item
+        case .sort:
+            let control = NSSegmentedControl(images: [
+                NSImage(systemSymbolName: "arrow.up", accessibilityDescription: "Sort ascending")!,
+                NSImage(systemSymbolName: "arrow.down", accessibilityDescription: "Sort descending")!,
+            ], trackingMode: .momentary, target: self, action: #selector(sortMenu(_:)))
+            control.setToolTip("Sort ascending by this column", forSegment: 0)
+            control.setToolTip("Sort descending by this column", forSegment: 1)
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Sort"
+            item.view = control
+            return item
+        case .search:
+            let item = NSSearchToolbarItem(itemIdentifier: id)
+            item.label = "Find"
+            item.searchField.placeholderString = "Find"
+            item.searchField.delegate = self
+            item.preferredWidthForSearchField = 180
+            searchField = item.searchField
+            return item
+        default:
+            return nil
+        }
+    }
+}
