@@ -29,6 +29,12 @@ public struct Sheet: Equatable {
     public var columnWidths: [Int: Double] = [:]
     public var defaultColumnWidth: Double?
     var xlsx: XLSXSheetState?
+    /// For CSV: each row as read (its fields and its exact text), kept in step with inserts and deletes.
+    var originalRows: [(fields: [String], text: String)?] = []
+
+    public static func == (a: Sheet, b: Sheet) -> Bool {
+        a.name == b.name && a.rows == b.rows && a.columnWidths == b.columnWidths && a.xlsx == b.xlsx
+    }
 
     public init(name: String, rows: [[String]] = []) {
         self.name = name
@@ -110,8 +116,10 @@ public final class Workbook: FormulaHost {
     // MARK: Opening and saving
 
     public static func open(csv data: Data, name: String, delimiter: UInt8? = nil) -> Workbook {
-        let (rows, format) = CSV.parse(data, delimiter: delimiter)
-        let book = Workbook(sheets: [Sheet(name: name, rows: rows)], format: .csv(format))
+        let (rows, format, texts) = CSV.parseKeepingText(data, delimiter: delimiter)
+        var sheet = Sheet(name: name, rows: rows)
+        sheet.originalRows = zip(rows, texts).map { ($0, $1) }
+        let book = Workbook(sheets: [sheet], format: .csv(format))
         book.originalExtent = (rows.count, rows.map(\.count).max() ?? 0)
         return book
     }
@@ -150,7 +158,13 @@ public final class Workbook: FormulaHost {
             }
             rows.append(out)
         }
-        return CSV.write(rows, format: csvFormat)
+        // Rows nobody touched go back exactly as they were read (quotes, spacing and all).
+        let width = csvFormat.rectangular ? (rows.map(\.count).max() ?? 0) : 0
+        let original: [String?] = keepFormulas && override == nil ? rows.indices.map { r in
+            guard r < sheet.originalRows.count, let o = sheet.originalRows[r], o.fields == rows[r], rows[r].count >= width else { return nil }
+            return o.text
+        } : []
+        return CSV.write(rows, format: csvFormat, original: original)
     }
 
     public func xlsxData() throws -> Data {
@@ -358,6 +372,15 @@ public final class Workbook: FormulaHost {
         var sheet = all[s]
         if byRows {
             if n > 0 {
+                if k < sheet.originalRows.count { sheet.originalRows.insert(contentsOf: Array(repeating: nil, count: n), at: k) }
+            } else if k < sheet.originalRows.count {
+                sheet.originalRows.removeSubrange(k..<min(sheet.originalRows.count, k - n))
+            }
+        } else {
+            sheet.originalRows = []
+        }
+        if byRows {
+            if n > 0 {
                 if k < sheet.rows.count { sheet.rows.insert(contentsOf: [[String]](repeating: [], count: n), at: k) }
             } else if k < sheet.rows.count {
                 sheet.rows.removeSubrange(k..<min(sheet.rows.count, k - n))
@@ -427,6 +450,7 @@ public final class Workbook: FormulaHost {
         var sheet = sheets[s]
         let width = sheet.columnCount
         while sheet.rows.count < rows.upperBound { sheet.rows.append([]) }
+        sheet.originalRows = []
         let original = sheet.rows
         let originalCells = sheet.xlsx?.cells
         for (offset, from) in order.enumerated() {

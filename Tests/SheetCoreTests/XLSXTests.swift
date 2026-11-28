@@ -150,6 +150,7 @@ final class XLSXTests: XCTestCase {
         XCTAssertEqual(reopened.value(sheet: 0, a("D3")), .text("Groceries & more!"))
         XCTAssertEqual(reopened.value(sheet: 1, a("A1")), .number(3400))
         let sheet = String(decoding: try Zip.read(book.xlsxData()).first { $0.name == "xl/worksheets/sheet1.xml" }!.data, as: UTF8.self)
+        XCTAssertTrue(sheet.contains("<f>SUM(B2:B3)</f><v>1700</v>"), sheet)  // cached result refreshed
         XCTAssertTrue(sheet.contains("_xlfn.CONCAT"))
         XCTAssertTrue(sheet.contains("<dimension ref=\"A1:D5\"/>"), sheet)
     }

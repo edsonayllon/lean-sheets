@@ -474,7 +474,9 @@ enum XLSXWriter {
     static func cellXML(book: Workbook, index: Int, _ a: CellAddress, input: String, meta: XLSXCell?, ns: String,
                         styles: inout StyleAdder) -> String? {
         let ref = a.description
-        if let m = meta, input == m.originalInput, !m.shared {
+        // An unchanged formula whose result moved (a cell it reads was edited) is rewritten with the new result.
+        let staleResult = input.hasPrefix("=") && meta.map { book.value(sheet: index, a) != $0.originalValue && !(book.value(sheet: index, a) == .error("#NAME?")) } == true
+        if let m = meta, input == m.originalInput, !m.shared, !staleResult {
             let attrs = m.attrs.map { " \($0.name)=\"\(XMLScanner.escape($0.value, attribute: true))\"" }.joined()
             return m.inner.isEmpty ? "<\(ns)c r=\"\(ref)\"\(attrs)/>" : "<\(ns)c r=\"\(ref)\"\(attrs)>\(m.inner)</\(ns)c>"
         }

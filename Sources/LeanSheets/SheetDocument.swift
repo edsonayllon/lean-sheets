@@ -130,6 +130,11 @@ final class SheetDocument: NSDocument {
         }
     }
 
+    override func revert(toContentsOf url: URL, ofType typeName: String) throws {
+        try super.revert(toContentsOf: url, ofType: typeName)
+        onReload?()
+    }
+
     // MARK: Editing (every change goes through here, so it can be undone)
 
     func setInputs(_ changes: [CellAddress: String], sheet: Int, actionName: String) {

@@ -34,6 +34,12 @@ public struct CSVFormat: Equatable {
 public enum CSV {
     /// Reads delimited text. `delimiter` forces one (for .tsv); otherwise it's detected from the first lines.
     public static func parse(_ data: Data, delimiter forced: UInt8? = nil) -> (rows: [[String]], format: CSVFormat) {
+        let r = parseKeepingText(data, delimiter: forced)
+        return (r.rows, r.format)
+    }
+
+    /// Also returns each row's original text, so unedited rows can be written back exactly as they were.
+    static func parseKeepingText(_ data: Data, delimiter forced: UInt8? = nil) -> (rows: [[String]], format: CSVFormat, text: [String]) {
         var format = CSVFormat()
         var bytes = [UInt8](data)
 
@@ -58,6 +64,8 @@ public enum CSV {
         let d = format.delimiter
 
         var rows: [[String]] = []
+        var texts: [String] = []
+        var rowStart = 0
         var row: [String] = []
         var field = [UInt8]()
         var inQuotes = false
@@ -108,9 +116,12 @@ public enum CSV {
                     format.lineEnding = c == 13 ? (i + 1 < n && bytes[i + 1] == 10 ? "\r\n" : "\r") : "\n"
                     lineEndingFound = true
                 }
+                let rowEnd = i
                 if c == 13 && i + 1 < n && bytes[i + 1] == 10 { i += 1 }
                 endField()
                 rows.append(row)
+                texts.append(String(decoding: bytes[rowStart..<rowEnd], as: UTF8.self))
+                rowStart = i + 1
                 row = []
             } else {
                 field.append(c)
@@ -120,6 +131,7 @@ public enum CSV {
         if !field.isEmpty || !row.isEmpty || fieldWasQuoted {
             endField()
             rows.append(row)
+            texts.append(String(decoding: bytes[rowStart..<n], as: UTF8.self))
             format.trailingNewline = false
         } else {
             format.trailingNewline = !rows.isEmpty
@@ -136,10 +148,11 @@ public enum CSV {
         if let first = rows.first?.count {
             format.rectangular = rows.allSatisfy { $0.count == first }
         }
-        return (rows, format)
+        return (rows, format, texts)
     }
 
-    public static func write(_ rows: [[String]], format: CSVFormat) -> Data {
+    /// `original` holds a row's text as read, used verbatim for rows that weren't edited.
+    public static func write(_ rows: [[String]], format: CSVFormat, original: [String?] = []) -> Data {
         let d = format.delimiter
         var width = 0
         if format.rectangular { width = rows.map(\.count).max() ?? 0 }
@@ -147,6 +160,11 @@ public enum CSV {
         let eol = Array(format.lineEnding.utf8)
 
         for (index, row) in rows.enumerated() {
+            if index < original.count, let text = original[index] {
+                out.append(contentsOf: Array(text.utf8))
+                if index < rows.count - 1 || format.trailingNewline { out.append(contentsOf: eol) }
+                continue
+            }
             let count = max(row.count, width)
             for c in 0..<count {
                 if c > 0 { out.append(d) }

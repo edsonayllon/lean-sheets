@@ -37,7 +37,7 @@ Download `LeanSheets-<version>.zip` from [Releases](../../releases), unzip it an
 Applications. The release build isn't notarized yet, so the first time you open it, right-click the app, choose
 **Open**, and confirm.
 
-To build it yourself you need macOS 13 or later and Xcode (or the Swift toolchain):
+To build it yourself you need macOS 13 or later and Xcode. Build with Xcode 26 or later to get the Liquid Glass bar; older Xcode builds use the translucent material instead.
 
 ```sh
 ./scripts/build-app.sh            # builds build/Lean Sheets.app

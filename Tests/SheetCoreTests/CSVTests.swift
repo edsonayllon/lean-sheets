@@ -24,6 +24,7 @@ final class CSVTests: XCTestCase {
         assertRoundTrip("a,,c\n,,\n")  // blank fields and a blank column
         assertRoundTrip("a\n\nb\n")  // blank line in the middle
         assertRoundTrip("")
+        assertRoundTrip("date,desc\n1/2,\"COFFEE\"\n1/3,TEA\n")  // mixed quoting
     }
 
     func testBOMAndEncodings() {

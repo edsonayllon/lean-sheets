@@ -22,12 +22,14 @@ final class SheetContentView: NSView {
     private lazy var barSurface: NSView = SheetContentView.makeGlass(around: bottomBar, cornerRadius: Theme.bottomBarHeight / 2)
 
     static func makeGlass(around content: NSView, cornerRadius: CGFloat) -> NSView {
+        #if compiler(>=6.2)  // Xcode 26 SDK or later
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
             glass.cornerRadius = cornerRadius
             glass.contentView = content
             return glass
         }
+        #endif
         let blur = NSVisualEffectView()
         blur.material = .headerView
         blur.blendingMode = .withinWindow
