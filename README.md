@@ -106,14 +106,17 @@ Sources/SheetCore    the CSV, XLSX, ZIP and formula engine (no AppKit; builds an
 Sources/CZlib        the system zlib, for reading and writing the zip inside an .xlsx
 Sources/LeanSheets   the Mac app (AppKit)
 Tests/SheetCoreTests round-trip, formula and format tests, using only synthetic files
+Tests/LeanSheetsTests the app driven as a person drives it: type, cut, paste, undo (Mac only)
 scripts/             building the app bundle and drawing its icon
 ```
 
-Run the tests with `swift test`. Set `LEAN_SHEETS_EXPORT_DIR=/some/folder` to also write sample workbooks there for
+Run the tests with `swift test`. On a Mac that runs the app's tests as well as the engine's. They open each
+document in a window that's never shown and give it a pasteboard of its own, so nothing appears on screen and what
+you've copied is left alone. Set `LEAN_SHEETS_EXPORT_DIR=/some/folder` to also write sample workbooks there for
 checking in Excel or another reader.
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, ...). Pull requests run
-the tests on Linux. Merging into the `release` branch tags a version and writes release notes with
+the engine's tests on Linux; the app's tests need a Mac, so run them before a release. Merging into the `release` branch tags a version and writes release notes with
 [semantic-release](https://semantic-release.gitbook.io). The Mac build for a release is attached by running the
 **Build Mac app** workflow by hand.
 

@@ -15,6 +15,9 @@ var targets: [Target] = [
 
 #if os(macOS)
 targets.append(.executableTarget(name: "LeanSheets", dependencies: ["SheetCore"], path: "Sources/LeanSheets"))
+// The app's own tests drive a document, its window and its grid the way a person would (type, cut, paste, undo).
+// They need AppKit, so they run on a Mac with `swift test` and aren't part of the Linux job.
+targets.append(.testTarget(name: "LeanSheetsTests", dependencies: ["LeanSheets", "SheetCore"], path: "Tests/LeanSheetsTests"))
 #endif
 
 let package = Package(

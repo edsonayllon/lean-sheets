@@ -784,6 +784,9 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
     // MARK: Clipboard
 
     static let cellsType = NSPasteboard.PasteboardType("org.leansheets.cells")
+    /// Where Copy, Cut and Paste keep cells: the system's pasteboard. (The app's tests give each grid its own,
+    /// so running them doesn't wipe what someone has copied.)
+    var pasteboard = NSPasteboard.general
 
     @objc func copy(_ sender: Any?) { writeClipboard(clipboard(cut: false)) }
 
@@ -807,7 +810,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
     }
 
     private func writeClipboard(_ copied: (text: String, payload: [String: Any])) {
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         pb.clearContents()
         pb.setString(copied.text, forType: .string)
         setClipboardPayload(copied.payload)
@@ -815,7 +818,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
 
     private func setClipboardPayload(_ payload: [String: Any]) {
         if let data = try? JSONSerialization.data(withJSONObject: payload) {
-            NSPasteboard.general.setData(data, forType: GridView.cellsType)
+            pasteboard.setData(data, forType: GridView.cellsType)
         }
     }
 
@@ -829,7 +832,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
     }
 
     @objc func paste(_ sender: Any?) {
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         var block: [[String]] = []
         var copies: [Workbook.ArrayCopy] = []
         var origin: CellAddress?
@@ -949,7 +952,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
         case #selector(paste(_:)):
-            return NSPasteboard.general.availableType(from: [GridView.cellsType, .string]) != nil
+            return pasteboard.availableType(from: [GridView.cellsType, .string]) != nil
         case #selector(fillDown(_:)): return usedSelection.rowCount > 1
         case #selector(fillRight(_:)): return usedSelection.colCount > 1
         default: return true
