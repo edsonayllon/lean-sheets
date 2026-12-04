@@ -22,6 +22,8 @@ struct Evaluator {
     /// Array (Ctrl-Shift-Enter) evaluation: operators and scalar functions work element by element over ranges
     /// and arrays, where ordinary formulas take a range's first cell.
     var arrayMode = false
+    /// The cell whose formula this is, for ROW() and COLUMN() with nothing in the brackets.
+    var cell: CellAddress?
 
     enum Result {
         case value(CellValue)
@@ -120,6 +122,7 @@ struct Evaluator {
         case .binary(let op, let l, let r):
             return .value(binary(op, evaluate(l), evaluate(r)))
         case .call(let name, let args):
+            if let reference = referenceCall(name, args) { return reference }
             if arrayMode, let lifted = liftedCall(name, args) { return lifted }
             return .value(call(name, args))
         }
@@ -177,7 +180,7 @@ struct Evaluator {
              "FIND", "SEARCH", "REPT", "EXACT", "VALUE", "TEXT", "TODAY", "NOW", "DATE", "YEAR", "MONTH", "DAY",
              "WEEKDAY", "HOUR", "MINUTE", "SECOND", "DAYS", "ISBLANK", "ISNUMBER", "ISTEXT", "ISERROR", "ISNA", "NA":
             return []
-        default: return .none  // unknown here: an array argument can't be handled
+        default: return moreRangeArguments(name, count: count)  // .none: unknown, so an array argument can't be handled
         }
     }
 
@@ -829,7 +832,7 @@ struct Evaluator {
         case "NA": return .error("#N/A")
 
         default:
-            return .error(unsupportedError)
+            return moreCall(name, args) ?? .error(unsupportedError)
         }
     }
 }

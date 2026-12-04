@@ -762,11 +762,11 @@ public final class Workbook: FormulaHost {
         }
         var v: CellValue
         if sheets[s].xlsx?.cells[a]?.array == true {
-            let grid = Evaluator(host: self, sheet: s, arrayMode: true).evaluateArray(expr)
+            let grid = Evaluator(host: self, sheet: s, arrayMode: true, cell: a).evaluateArray(expr)
             v = grid.first?.first ?? .empty
             if tooDeep == nil { arrayResults[key] = grid }
         } else {
-            v = Evaluator(host: self, sheet: s).evaluate(expr)
+            v = Evaluator(host: self, sheet: s, cell: a).evaluate(expr)
         }
         if v == .error(unsupportedError) {
             if let meta = sheets[s].xlsx?.cells[a], meta.originalInput == sheets[s].input(a), meta.originalValue != .empty {
