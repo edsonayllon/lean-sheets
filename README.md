@@ -1,1 +1,125 @@
-# lean-sheets
+# Lean Sheets
+
+A small, fast Mac app for opening and editing CSV and Excel files. The whole app is under 1 MB, it saves your file
+in the format it came in, and it leaves everything it didn't edit exactly as it was.
+
+It's made for people who only open a spreadsheet app to look at or fix a CSV or an .xlsx, and would rather not
+keep hundreds of megabytes of office software around for that.
+
+## What it does
+
+- **Opens** `.csv`, `.tsv` and `.xlsx`. Double-click a file, drag it onto the icon, or use File › Open.
+- **Edits** like a spreadsheet: type to replace a cell, double-click or press F2 to edit one, Return and Tab to move,
+  arrow keys, shift-click and drag to select, and Cut, Copy and Paste with other apps (tab-separated).
+- **Calculates** formulas as you type: `=SUM(B2:B40)`, `=VLOOKUP(...)`, `=IF(...)`, `=SUMIFS(...)` and 90 or so
+  more (see below). The bottom bar shows the sum, average, minimum and maximum of whatever is selected.
+- **Rows and columns:** insert or delete rows and columns, with formulas updating to match. Sort by any column (a
+  title row stays on top), fill down (⌘D) and right (⌘R), and drag a column edge to resize it (double-click the edge
+  to fit). Zoom with ⌘+ and ⌘−.
+- **Fonts:** in a workbook, set a cell's font and size (⌘T), or make it bold (⌘B), italic (⌘I), underlined (⌘U) or
+  struck through (⇧⌘X). A CSV can't hold fonts, so you're offered a workbook to keep them.
+- **Finds** as you type (⌘F), with Find Next (⌘G) and Find and Replace (⌥⌘F).
+- **Workbooks:** every sheet of an .xlsx gets a tab along the bottom.
+- **Saves** to the same file and format (⌘S), or Save As (⇧⌘S) to another one. Undo covers everything, unsaved work
+  is kept safe if the app or the Mac crashes, and you're asked before anything would be lost.
+
+### Your file stays your file
+
+- **CSV and TSV.** The delimiter (comma, semicolon, tab, pipe), quoting style, text encoding (UTF-8 with or without
+  a byte-order mark, UTF-16, Windows-1252) and line endings are detected and kept. Cells are text, so `007` and
+  `02134` keep their leading zeros. A file opened and saved without edits comes back byte for byte.
+- **Excel (.xlsx).** Saving rewrites only the cells you changed. Styles, number formats, column widths, merged
+  cells, charts, images, comments, other sheets and defined names are carried through untouched. An edited cell
+  keeps its number format, so `$1,200.00` stays currency. Typing `2026-11-27` or `15%` stores a real date or
+  percentage, as Excel would.
+
+## Install
+
+Download `LeanSheets-<version>.zip` from [Releases](../../releases), unzip it and move **Lean Sheets** to
+Applications. The release build isn't notarized yet, so the first time you open it, right-click the app, choose
+**Open**, and confirm.
+
+To build it yourself you need macOS 13 or later and Xcode. Build with Xcode 26 or later to get the Liquid Glass bar; older Xcode builds use the translucent material instead.
+
+```sh
+./scripts/build-app.sh            # builds build/Lean Sheets.app
+./scripts/build-app.sh --install  # and copies it to /Applications
+```
+
+To make it the app that opens CSV and Excel files when you double-click them, choose **Lean Sheets › Open CSV and
+Excel Files with Lean Sheets**.
+
+## Formulas
+
+Operators: `+ - * / ^ & % = <> < > <= >=`. References: `A1`, `$A$1`, ranges like `A1:C9`, whole columns like `A:A`,
+and other sheets with `Sheet2!B3` or `'My Sheet'!B3`.
+
+| Kind        | Functions |
+| ----------- | --------- |
+| Math        | SUM, PRODUCT, AVERAGE, MIN, MAX, MEDIAN, STDEV(.S/.P), VAR(.S/.P), COUNT, COUNTA, COUNTBLANK, ABS, ROUND, ROUNDUP, ROUNDDOWN, INT, TRUNC, MOD, SQRT, POWER, EXP, LN, LOG, LOG10, PI, SIGN, CEILING, FLOOR, MROUND |
+| Conditional | IF, IFS, IFERROR, IFNA, AND, OR, XOR, NOT, SWITCH, SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, MAXIFS, MINIFS |
+| Lookup      | VLOOKUP, HLOOKUP, XLOOKUP, INDEX, MATCH |
+| Text        | LEN, LEFT, RIGHT, MID, UPPER, LOWER, PROPER, TRIM, CONCAT, CONCATENATE, TEXTJOIN, SUBSTITUTE, FIND, SEARCH, REPT, EXACT, VALUE, TEXT |
+| Dates       | TODAY, NOW, DATE, YEAR, MONTH, DAY, WEEKDAY, HOUR, MINUTE, SECOND, DAYS |
+| Information | ISBLANK, ISNUMBER, ISTEXT, ISERROR, ISNA, NA |
+
+A formula from an .xlsx that uses a function not on this list shows the result Excel last saved, and Excel
+recalculates it when the file is next opened there.
+
+Array formulas from an .xlsx (`{=SUM(A1:A3*B1:B3)}`, and ones that spill) are worked out too when Lean Sheets gets
+the result the file has. One it would work out differently keeps the file's result, and so do all of them in a
+workbook with so many that working them out would hold up opening it. A copy of an array formula (Copy and Paste,
+Fill Down, Cut and Paste) is an array formula too.
+
+An array formula that fills several cells is changed whole or not at all, as in Excel. You can clear, cut, paste
+over or delete all of its cells, and edit the formula in its first cell. Typing in one of the other cells,
+clearing or pasting over some of them, inserting or deleting rows or columns through the range and sorting its
+rows apart are refused, with a message that says which cells the formula fills.
+
+## What it doesn't do (yet)
+
+- Colours and borders aren't shown or edited, though they're kept in the file. Merged cells show as separate
+  cells, and charts and images are kept but not shown.
+- Array formulas can't be typed in. Lean Sheets works a copy of one out itself, even where the original keeps
+  the file's result, so a copy can show something else than Excel will (#NAME? for a function Lean Sheets doesn't
+  have) until Excel opens the file and recalculates it. Pasted into a CSV, a copy is an ordinary formula.
+- Where an array formula fills several cells, the cells after the first show their result in the formula bar, not
+  the formula. A formula that spills (FILTER, SORT) is treated the same way as one entered over a fixed range:
+  Lean Sheets doesn't grow or shrink the range, and it refuses typing in it where Excel would show #SPILL!.
+- An array formula Lean Sheets can't work out (one with FILTER or SORT, say) that's cut and pasted into another
+  workbook shows #NAME? there until Excel opens the file. Within one workbook it keeps the results it showed.
+- Sheets can't be added, renamed or removed.
+- Inserting or deleting rows and columns updates formulas, merged cells, selections and conditional formatting
+  ranges. It doesn't update defined names or chart ranges.
+- Older `.xls` files, Apple Numbers `.numbers` files and `.ods` files can't be opened. Export them to .xlsx or CSV
+  first.
+- Saving a multi-sheet workbook as CSV saves only the sheet on screen (you're asked first).
+
+## Design
+
+The app follows four principles, **Full, Alive, Abiding and Light**, described in [DESIGN.md](DESIGN.md).
+
+## Development
+
+```
+Sources/SheetCore    the CSV, XLSX, ZIP and formula engine (no AppKit; builds and tests on Linux)
+Sources/CZlib        the system zlib, for reading and writing the zip inside an .xlsx
+Sources/LeanSheets   the Mac app (AppKit)
+Tests/SheetCoreTests round-trip, formula and format tests, using only synthetic files
+Tests/LeanSheetsTests the app driven as a person drives it: type, cut, paste, undo (Mac only)
+scripts/             building the app bundle and drawing its icon
+```
+
+Run the tests with `swift test`. On a Mac that runs the app's tests as well as the engine's. They open each
+document in a window that's never shown and give it a pasteboard of its own, so nothing appears on screen and what
+you've copied is left alone. Set `LEAN_SHEETS_EXPORT_DIR=/some/folder` to also write sample workbooks there for
+checking in Excel or another reader.
+
+Commits follow [Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, ...). Pull requests run
+the engine's tests on Linux; the app's tests need a Mac, so run them before a release. Merging into the `release` branch tags a version and writes release notes with
+[semantic-release](https://semantic-release.gitbook.io). The Mac build for a release is attached by running the
+**Build Mac app** workflow by hand.
+
+## License
+
+[MIT](LICENSE)
