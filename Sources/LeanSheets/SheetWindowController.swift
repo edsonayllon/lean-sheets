@@ -69,6 +69,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         document.onChange = { [weak self] sheet, cells in self?.documentChanged(sheet: sheet, cells: cells) }
         document.onRefuse = { [weak self] _, range in self?.refuse(range) }
         document.onReload = { [weak self] in self?.reloadAll() }
+        document.onExternalChange = { [weak self] cells in self?.fileChangedElsewhere(cells) }
         reloadAll()
     }
 
@@ -106,6 +107,22 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         content.scrollView.contentView.scroll(to: NSPoint(x: -content.scrollView.contentInsets.left, y: -content.scrollView.contentInsets.top))
         content.bottomBar.setSheets(workbook.sheets.map(\.name), selected: index)
         content.refreshHeaders()
+        updateMatches()
+        updateStatus()
+    }
+
+    /// Another program saved over the file and it's been read again. The sheet is redrawn where it stands,
+    /// keeping the selection and the scroll position, and the cells that now show something else flash, so
+    /// an edit made by an AI agent is seen arriving.
+    private func fileChangedElsewhere(_ cells: [CellAddress]) {
+        guard workbook.sheets.indices.contains(sheetIndex), !grid.isEditing else { return reloadAll() }
+        grid.workbook = workbook
+        grid.headerRow = workbook.hasHeaderRow(sheet: sheetIndex)
+        grid.reloadData(keepSize: true)
+        content.refreshHeaders()
+        content.bottomBar.setSheets(workbook.sheets.map(\.name), selected: sheetIndex)
+        grid.pulse(cells)
+        updateFormulaBar()
         updateMatches()
         updateStatus()
     }

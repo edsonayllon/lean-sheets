@@ -17,6 +17,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
 
+    /// The system doesn't always say when a file changed while the app was in the background, so each open
+    /// document is checked against its file when the app comes forward.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        for case let document as SheetDocument in NSDocumentController.shared.documents { document.reloadIfChangedOnDisk() }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { NSDocumentController.shared.openDocument(nil) }
         return false

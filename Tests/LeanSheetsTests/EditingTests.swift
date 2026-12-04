@@ -127,3 +127,60 @@ final class EditingTests: XCTestCase {
         XCTAssertEqual(s.values("D5:D7"), numbers(6, 20, 42))
     }
 }
+
+/// A file that another program saves over while it's open, as an AI agent does through the MCP server.
+final class ExternalChangeTests: XCTestCase {
+    /// A session whose document is a real file in a folder of its own.
+    func onDisk() throws -> (Session, URL) {
+        let s = try Session()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("LeanSheetsTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("Book.xlsx")
+        try s.workbook.xlsxData().write(to: url)
+        s.document.fileURL = url
+        s.document.fileType = FileTypes.xlsx
+        s.document.fileModificationDate = try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
+        return (s, url)
+    }
+
+    /// Saves `cell` = `input` over the file, as another program would, with a later modification date.
+    func writeElsewhere(_ url: URL, _ cell: String, _ input: String) throws {
+        let book = try Workbook.open(xlsx: Data(contentsOf: url))
+        book.setInput(sheet: 0, CellAddress(cell)!, input)
+        try book.xlsxData().write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(5)], ofItemAtPath: url.path)
+    }
+
+    func testAnEditSavedByAnotherProgramShowsUpAndSaysWhichCellsChanged() throws {
+        let (s, url) = try onDisk()
+        s.select("B2")
+        var flashed: [CellAddress]?
+        let shown = s.document.onExternalChange
+        s.document.onExternalChange = { cells in flashed = cells; shown?(cells) }
+        XCTAssertFalse(s.document.reloadIfChangedOnDisk())  // nothing has changed yet
+
+        try writeElsewhere(url, "A1", "10")
+        XCTAssertTrue(s.document.reloadIfChangedOnDisk())
+        XCTAssertEqual(s.value("A1"), .number(10))
+        XCTAssertEqual(s.value("H1"), .number(20))
+        // A1 and what's worked out from it (H1 is =A1*2), and nothing that stayed the same.
+        XCTAssertEqual(flashed?.contains(CellAddress("A1")!), true)
+        XCTAssertEqual(flashed?.contains(CellAddress("H1")!), true)
+        XCTAssertEqual(flashed?.contains(CellAddress("B1")!), false)
+        // The person is left where they were, with the same cell selected.
+        XCTAssertEqual(s.grid.selection.start, CellAddress("B2")!)
+        XCTAssertFalse(s.document.isDocumentEdited)
+        XCTAssertFalse(s.document.reloadIfChangedOnDisk())  // and it's read once, not again
+    }
+
+    func testUnsavedWorkIsNeverReplacedByWhatAnotherProgramSaved() throws {
+        let (s, url) = try onDisk()
+        s.type("77", in: "B2")
+        s.document.updateChangeCount(.changeDone)
+        try writeElsewhere(url, "A1", "10")
+        XCTAssertFalse(s.document.reloadIfChangedOnDisk())
+        XCTAssertEqual(s.input("B2"), "77")
+        XCTAssertEqual(s.value("A1"), .number(2))
+    }
+}

@@ -136,6 +136,56 @@ final class SheetDocument: NSDocument {
         onReload?()
     }
 
+    // MARK: Changes made by something else
+
+    /// Called after the file was changed by another program and read again, with the cells on the sheet in
+    /// view that now show something else.
+    var onExternalChange: ((_ cells: [CellAddress]) -> Void)?
+
+    /// The system says the file changed. An AI agent writing through the MCP server is the usual cause, and
+    /// the person watching should see its edit arrive.
+    override func presentedItemDidChange() {
+        super.presentedItemDidChange()
+        DispatchQueue.main.async { [weak self] in self?.reloadIfChangedOnDisk() }
+    }
+
+    /// Shows what another program saved over the file, if it did. Unsaved work here is never replaced: the
+    /// file is left alone until a save, when the system asks which version to keep. True if it reloaded.
+    @discardableResult
+    func reloadIfChangedOnDisk() -> Bool {
+        guard let url = fileURL, let type = fileType, !isDocumentEdited,
+              // Asked of the file system each time: a URL remembers the dates it has already been asked for.
+              let onDisk = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
+              let known = fileModificationDate, onDisk > known else { return false }
+        let before = workbook
+        let sheet = currentSheet
+        // A file caught halfway through being written doesn't open; it's read again when the next change is reported.
+        guard let book = try? SheetDocument.workbook(from: Data(contentsOf: url), typeName: type, url: url) else { return false }
+        workbook = book
+        currentSheet = min(sheet, book.sheets.count - 1)
+        fileModificationDate = onDisk
+        undoManager?.removeAllActions()
+        onExternalChange?(SheetDocument.changedCells(from: before, to: book, sheet: currentSheet))
+        return true
+    }
+
+    /// The cells of a sheet that show something else in `new` than in `old`. Past 200,000 cells it isn't
+    /// worked out: the sheet is still reloaded, there's just no flash to say where.
+    static func changedCells(from old: Workbook, to new: Workbook, sheet: Int) -> [CellAddress] {
+        guard old.sheets.indices.contains(sheet), new.sheets.indices.contains(sheet) else { return [] }
+        let a = old.usedSize(sheet: sheet), b = new.usedSize(sheet: sheet)
+        let rows = max(a.rows, b.rows), cols = max(a.cols, b.cols)
+        guard rows * cols <= 200_000 else { return [] }
+        var changed: [CellAddress] = []
+        for row in 0..<rows {
+            for col in 0..<cols {
+                let cell = CellAddress(row: row, col: col)
+                if old.display(sheet: sheet, cell) != new.display(sheet: sheet, cell) { changed.append(cell) }
+            }
+        }
+        return changed
+    }
+
     // MARK: Editing (every change goes through here, so it can be undone)
 
     /// Called when an edit is refused because it would have changed part of the array formula in `range`.

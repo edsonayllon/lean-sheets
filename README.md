@@ -98,8 +98,8 @@ claude mcp add lean-sheets -- "$(swift build -c release --show-bin-path)/lean-sh
 ```
 
 It talks over stdin and stdout and uses no network. It's written to answer clients that open with a handshake
-(protocol versions up to 2025-11-25) and ones that don't (2026-07-28), and its tests hold it to those messages,
-but it hasn't been run against a real client yet. Each call opens the file, does one thing and closes it. A
+(protocol versions up to 2025-11-25) and ones that don't (2026-07-28), and its tests hold it to those messages.
+It has been run with Claude Code as the client. Each call opens the file, does one thing and closes it. A
 write is saved straight away, so if the same file is open in Lean Sheets with unsaved changes, save there first.
 Rows and columns can't be inserted, deleted or sorted through it yet.
 
