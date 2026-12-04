@@ -6,9 +6,14 @@ enum FileTypes {
     static let xlsx = "org.openxmlformats.spreadsheetml.sheet"
     static let csv = "public.comma-separated-values-text"
     static let tsv = "public.tab-separated-values-text"
+    /// Read by converting: what LibreOffice saves, and what Excel saved before 2007.
+    static let ods = "org.oasis-open.opendocument.spreadsheet"
+    static let xls = "com.microsoft.excel.xls"
 
     static func kind(of typeName: String, url: URL?) -> String {
         let ext = url?.pathExtension.lowercased() ?? ""
+        if typeName == ods || ext == "ods" { return ods }
+        if typeName == xls || ext == "xls" { return xls }
         if typeName == xlsx || ext == "xlsx" || ext == "xlsm" { return xlsx }
         if typeName == tsv || ext == "tsv" || ext == "tab" { return tsv }
         if let t = UTType(typeName), t.conforms(to: .tabSeparatedText) { return tsv }
@@ -26,6 +31,8 @@ final class SheetDocument: NSDocument {
     /// Called after every change, with the cells that changed (nil for structural changes).
     var onChange: ((_ sheet: Int, _ cells: [CellAddress]?) -> Void)?
     var onReload: (() -> Void)?
+    /// The file this workbook was converted from when it was opened (.ods, .xls), until the window is made.
+    private var convertedFrom: URL?
 
     // Saves happen only when asked. An .xlsx or .csv from somewhere else shouldn't be rewritten behind
     // someone's back; unsaved work is still kept safe by autosave to a separate place.
@@ -34,7 +41,31 @@ final class SheetDocument: NSDocument {
     override class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool { true }
 
     override func makeWindowControllers() {
-        addWindowController(SheetWindowController(document: self))
+        let controller = SheetWindowController(document: self)
+        addWindowController(controller)
+        if let original = convertedFrom {
+            convertedFrom = nil
+            becomeConvertedCopy(of: original, in: controller.window)
+        }
+    }
+
+    /// An .ods or .xls is opened as a new workbook holding what was read from it. It has no file of its own
+    /// yet, so Save asks where to put the .xlsx, and the original is never written to. The person is told
+    /// once, in the window, what came across and what didn't.
+    private func becomeConvertedCopy(of original: URL, in window: NSWindow?) {
+        let old = FileTypes.kind(of: "", url: original) == FileTypes.xls
+        fileURL = nil
+        fileType = FileTypes.xlsx
+        fileModificationDate = nil
+        displayName = original.deletingPathExtension().lastPathComponent
+        updateChangeCount(.changeDone)
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = "Opened as a copy"
+        alert.informativeText = "\(original.lastPathComponent) is \(old ? "an old Excel workbook" : "an OpenDocument spreadsheet"), which Lean Sheets reads but doesn't save. This is a copy of it as an Excel workbook: \(old ? "the values came across, with each formula's last result in place of the formula" : "the values and formulas came across"), and formatting and charts did not. The original file is unchanged."
+        alert.addButton(withTitle: "OK")
+        // Shown once the window is on screen, so it arrives as a sheet on it.
+        DispatchQueue.main.async { alert.beginSheetModal(for: window) }
     }
 
     // MARK: Reading
@@ -44,6 +75,8 @@ final class SheetDocument: NSDocument {
         // When restoring after a crash, `url` is the autosaved copy; name the sheet after the real file.
         workbook = try SheetDocument.workbook(from: data, typeName: typeName, url: url, name: fileURL)
         currentSheet = 0
+        let kind = FileTypes.kind(of: typeName, url: url)
+        if kind == FileTypes.ods || kind == FileTypes.xls { convertedFrom = url }
     }
 
     override func read(from data: Data, ofType typeName: String) throws {
@@ -53,13 +86,23 @@ final class SheetDocument: NSDocument {
     static func workbook(from data: Data, typeName: String, url: URL?, name nameURL: URL? = nil) throws -> Workbook {
         let name = (nameURL ?? url)?.deletingPathExtension().lastPathComponent ?? "Sheet1"
         switch FileTypes.kind(of: typeName, url: url) {
+        case FileTypes.ods, FileTypes.xls:
+            let old = FileTypes.kind(of: typeName, url: url) == FileTypes.xls
+            do {
+                return old ? try XLS.read(data) : try ODS.read(data)
+            } catch {
+                throw NSError(domain: "LeanSheets", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey: "Lean Sheets couldn't open this \(old ? "workbook" : "spreadsheet").",
+                    NSLocalizedRecoverySuggestionErrorKey: "\(error)",
+                ])
+            }
         case FileTypes.xlsx:
             do {
                 return try Workbook.open(xlsx: data)
             } catch {
                 throw NSError(domain: "LeanSheets", code: 1, userInfo: [
                     NSLocalizedDescriptionKey: "Lean Sheets couldn't open this workbook.",
-                    NSLocalizedRecoverySuggestionErrorKey: "\(error) Old .xls files need converting to .xlsx first.",
+                    NSLocalizedRecoverySuggestionErrorKey: "\(error)",
                 ])
             }
         case FileTypes.tsv:

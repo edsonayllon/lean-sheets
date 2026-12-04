@@ -13,9 +13,10 @@ public enum MCPServer {
     static let handshakeVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
     static let versionKey = "io.modelcontextprotocol/protocolVersion"
 
-    static let instructions = "Reads and edits spreadsheet files (.csv, .tsv, .xlsx) on this computer by path. "
-        + "Start with describe_workbook, read with read_range, and change cells with write_cells, which saves "
-        + "the file in its own format and leaves everything else in it as it was."
+    static let instructions = "Reads and edits spreadsheet files (.csv, .tsv, .xlsx) on this computer by path, and "
+        + "reads .ods and .xls. Start with describe_workbook and read with read_range. Change cells with "
+        + "write_cells, and whole rows and columns with insert, delete and sort. Each change is saved in the "
+        + "file's own format and leaves everything else in it as it was."
 
     /// Answers one line of input. Nil for a notification, which gets no reply.
     public static func handle(line: String) -> String? {

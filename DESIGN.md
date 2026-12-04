@@ -76,7 +76,7 @@ The fruit of the Spirit describes how it behaves.
 - **Peace.** No accounts, no network, no notifications, no badges, no "what's new" screens.
 - **Patience and gentleness.** It asks before a real loss, such as when saving a multi-sheet workbook as CSV, and at
   no other time. Messages blame the app, never the person.
-- **Self-control.** No dependencies beyond the system's zlib. The whole app is under 1 MB.
+- **Self-control.** No dependencies beyond the system's zlib. The whole app is about 2 MB.
 
 ## Light
 
@@ -98,7 +98,7 @@ time, and the app itself is light to carry.
   title rests on steady ground. Cells and headers are never glass, because figures need a solid ground to read
   crisply.
 - **Nothing hidden in the dark.** It's open source, uses plain open formats, and has no telemetry.
-- **Light to carry.** About 1 MB on disk, where the app it replaces took hundreds.
+- **Light to carry.** About 2 MB on disk, where the app it replaces took hundreds.
 - **At home in light and dark.** Every colour is a system colour, so it follows the Mac's appearance.
 
 ## The visual vocabulary

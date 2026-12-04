@@ -1,6 +1,6 @@
 # Lean Sheets
 
-A small, fast Mac app for opening and editing CSV and Excel files. The whole app is under 1 MB, it saves your file
+A small, fast Mac app for opening and editing CSV and Excel files. The whole app is about 2 MB, with a server for AI agents inside it. It saves your file
 in the format it came in, and it leaves everything it didn't edit exactly as it was.
 
 It's made for people who only open a spreadsheet app to look at or fix a CSV or an .xlsx, and would rather not
@@ -9,6 +9,8 @@ keep hundreds of megabytes of office software around for that.
 ## What it does
 
 - **Opens** `.csv`, `.tsv` and `.xlsx`. Double-click a file, drag it onto the icon, or use File › Open.
+  OpenDocument (`.ods`) and old Excel (`.xls`) files open too, as a copy converted to an Excel workbook (see
+  below).
 - **Edits** like a spreadsheet: type to replace a cell, double-click or press F2 to edit one, Return and Tab to move,
   arrow keys, shift-click and drag to select, and Cut, Copy and Paste with other apps (tab-separated).
 - **Calculates** formulas as you type: `=SUM(B2:B40)`, `=VLOOKUP(...)`, `=IF(...)`, `=SUMIFS(...)` and 90 or so
@@ -32,6 +34,17 @@ keep hundreds of megabytes of office software around for that.
   cells, charts, images, comments, other sheets and defined names are carried through untouched. An edited cell
   keeps its number format, so `$1,200.00` stays currency. Typing `2026-11-27` or `15%` stores a real date or
   percentage, as Excel would.
+
+### Files it converts
+
+An `.ods` (what LibreOffice saves) or an `.xls` (what Excel saved before 2007) opens as a new workbook holding
+what was read from it. Save asks where to put the `.xlsx`; the original is never written to, and a message says
+so when the file opens.
+
+- **`.ods`:** values and formulas come across.
+- **`.xls`:** values come across, and each formula's last result in place of the formula.
+- Formatting and charts don't come across from either, and a date's time of day is dropped. A password-protected
+  workbook, or one saved by Excel 95 or earlier, can't be read.
 
 ## Install
 
@@ -88,20 +101,28 @@ promise as yours: only the cells it wrote change.
 | `describe_workbook` | The sheets, each one's size and its first row. |
 | `read_range`        | A range as a grid, each cell as the spreadsheet shows it, then the formulas in it. At most 200 rows and 50 columns a call. |
 | `find`              | The cells whose text contains a query, in one sheet or all of them. |
-| `write_cells`       | Sets cells as if typed in (a value starting with `=` is a formula), saves the file in its own format, and lists what changed and what the formulas that depend on it now show. `dry_run` shows the result without saving. |
+| `write_cells`       | Sets cells as if typed in (a value starting with `=` is a formula), saves the file in its own format, and lists what changed and what the formulas that depend on it now show. |
+| `insert`            | Inserts empty rows above a row, or columns to the left of a column. Formulas follow the cells they refer to. |
+| `delete`            | Deletes whole rows or columns. Formulas are updated. |
+| `sort`              | Sorts rows by one column. A title row stays on top, and by default only the block of data down to the first empty row is sorted, so totals kept below a gap stay put. |
 
-Build it and tell your agent where it is. For Claude Code:
+Every tool that changes a file takes `dry_run`, which shows the result without saving. `.ods` and `.xls` files
+can be described, read and searched, but not changed: they're read by converting them.
+
+It comes inside the app you download. Tell your agent where it is; for Claude Code:
 
 ```sh
-swift build -c release --product lean-sheets-mcp
-claude mcp add lean-sheets -- "$(swift build -c release --show-bin-path)/lean-sheets-mcp"
+claude mcp add lean-sheets -- "/Applications/Lean Sheets.app/Contents/MacOS/lean-sheets-mcp"
 ```
+
+Or build it on its own with `swift build -c release --product lean-sheets-mcp`.
 
 It talks over stdin and stdout and uses no network. It's written to answer clients that open with a handshake
 (protocol versions up to 2025-11-25) and ones that don't (2026-07-28), and its tests hold it to those messages.
 It has been run with Claude Code as the client. Each call opens the file, does one thing and closes it. A
-write is saved straight away, so if the same file is open in Lean Sheets with unsaved changes, save there first.
-Rows and columns can't be inserted, deleted or sorted through it yet.
+change is saved straight away. If the same file is open in Lean Sheets, the window shows the change as it lands
+and the cells that changed flash; with unsaved changes of your own there, save first, since those are never
+replaced. Sheets can't be added, renamed or removed through it.
 
 ## What it doesn't do (yet)
 
@@ -118,8 +139,8 @@ Rows and columns can't be inserted, deleted or sorted through it yet.
 - Sheets can't be added, renamed or removed.
 - Inserting or deleting rows and columns updates formulas, merged cells, selections and conditional formatting
   ranges. It doesn't update defined names or chart ranges.
-- Older `.xls` files, Apple Numbers `.numbers` files and `.ods` files can't be opened. Export them to .xlsx or CSV
-  first.
+- Apple Numbers `.numbers` files can't be opened. Export them to .xlsx or CSV first. An `.xls` loses its
+  formulas when it's converted, keeping their results.
 - Saving a multi-sheet workbook as CSV saves only the sheet on screen (you're asked first).
 
 ## Design

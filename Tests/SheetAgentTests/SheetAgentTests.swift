@@ -175,6 +175,83 @@ final class SheetAgentTests: XCTestCase {
         XCTAssertNil(failure("write_cells", ["path": .string(path), "cells": ["A9000": 1], "dry_run": true]))
     }
 
+    // MARK: Rows and columns
+
+    /// A title row, three rows of data, a gap, then a total kept below it.
+    func ledger() throws -> String {
+        try file("ledger.csv", "name,amount\nCy,30\nAnn,10\nBo,20\n,\nTotal,=SUM(B2:B4)\n")
+    }
+
+    func testSortKeepsTheTitleRowAndStopsAtTheFirstEmptyRow() throws {
+        let path = try ledger()
+        XCTAssertEqual(try call("sort", ["path": .string(path), "column": "B", "descending": true]), """
+        Saved ledger.csv.
+        Sorted rows 2 to 4 of ledger by column B, largest first; row 1 stayed on top as the title row.
+        Column B now starts: 30, 20, 10.
+        """)
+        _ = try call("sort", ["path": .string(path), "column": "A"])
+        // The total below the gap never moved.
+        XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "name,amount\nAnn,10\nBo,20\nCy,30\n,\nTotal,=SUM(B2:B4)\n")
+        XCTAssertEqual(try call("sort", ["path": .string(path), "column": "B", "rows": "3:4", "descending": true, "dry_run": true]), """
+        Dry run: ledger.csv was not saved.
+        Sorted rows 3 to 4 of ledger by column B, largest first.
+        Column B now starts: 30, 20.
+        """)
+        XCTAssertEqual(failure("sort", ["path": .string(path), "column": "7"]), "\"7\" isn't a column. Give its letter, such as C.")
+    }
+
+    func testInsertingAndDeletingMovesFormulasWithTheirCells() throws {
+        let path = try ledger()
+        XCTAssertEqual(try call("insert", ["path": .string(path), "row": 2, "count": 2]), """
+        Saved ledger.csv.
+        Inserted 2 rows above row 2 on ledger. Formulas were updated to follow.
+        ledger now holds 8 rows × 2 columns (A1:B8).
+        """)
+        XCTAssertTrue(try String(contentsOfFile: path, encoding: .utf8).hasSuffix("Total,=SUM(B4:B6)\n"))
+        XCTAssertEqual(try call("delete", ["path": .string(path), "row": 2, "count": 2]), """
+        Saved ledger.csv.
+        Deleted rows 2 to 3 on ledger. Formulas were updated to follow.
+        ledger now holds 6 rows × 2 columns (A1:B6).
+        """)
+        XCTAssertEqual(try call("insert", ["path": .string(path), "column": "A"]), """
+        Saved ledger.csv.
+        Inserted 1 column to the left of column A on ledger. Formulas were updated to follow.
+        ledger now holds 6 rows × 3 columns (A1:C6).
+        """)
+        XCTAssertTrue(try String(contentsOfFile: path, encoding: .utf8).hasSuffix(",Total,=SUM(C2:C4)\n"))
+        XCTAssertEqual(try call("delete", ["path": .string(path), "column": "a"]).split(separator: "\n")[1], "Deleted column A on ledger. Formulas were updated to follow.")
+    }
+
+    func testRowAndColumnChangesSayWhatTheyNeed() throws {
+        let path = try ledger()
+        let which = "Give `row` (a row number) to work on rows, or `column` (a column letter) to work on columns, and not both."
+        XCTAssertEqual(failure("insert", ["path": .string(path)]), which)
+        XCTAssertEqual(failure("delete", ["path": .string(path), "row": 1, "column": "A"]), which)
+        XCTAssertEqual(failure("delete", ["path": .string(path), "row": 40]), "Nothing was changed. ledger has 6 rows, so there is no row 40 to delete.")
+        XCTAssertEqual(failure("insert", ["path": .string(path), "row": 1, "count": 0]), "`count` is how many, from 1 to 10000.")
+    }
+
+    // MARK: Formats that are read by converting
+
+    func testAnODSIsReadButNotWrittenTo() throws {
+        let content = """
+        <office:document-content xmlns:office="o" xmlns:table="t" xmlns:text="x"><office:body><office:spreadsheet>\
+        <table:table table:name="List"><table:table-row>\
+        <table:table-cell office:value-type="string"><text:p>Tea</text:p></table:table-cell>\
+        <table:table-cell office:value-type="float" office:value="6"><text:p>6</text:p></table:table-cell>\
+        </table:table-row></table:table></office:spreadsheet></office:body></office:document-content>
+        """
+        let url = folder.appendingPathComponent("list.ods")
+        try Zip.write([ZipEntry(name: "content.xml", data: Data(content.utf8))]).write(to: url)
+        let before = try Data(contentsOf: url)
+        XCTAssertEqual(try call("describe_workbook", ["path": .string(url.path)]),
+                       "list.ods: OpenDocument spreadsheet, read-only, 1 sheet\n1. List: 1 row × 2 columns (A1:B1)\n   row 1: Tea\t6")
+        XCTAssertEqual(try call("read_range", ["path": .string(url.path)]), "List!A1:B1\n\tA\tB\n1\tTea\t6")
+        XCTAssertEqual(failure("write_cells", ["path": .string(url.path), "cells": ["B1": 7]]),
+                       "Nothing was changed. list.ods is an OpenDocument spreadsheet, which Lean Sheets reads but doesn't write. Open it in Lean Sheets and save it as .xlsx, then edit that file.")
+        XCTAssertEqual(try Data(contentsOf: url), before)
+    }
+
     // MARK: Refusals an agent can act on
 
     func testFailuresSayWhatToDoInstead() throws {
@@ -187,8 +264,8 @@ final class SheetAgentTests: XCTestCase {
                        "\"A:A\" isn't a range. Write one like A1:F40, or a single cell like B7.")
         XCTAssertEqual(failure("write_cells", ["path": .string(path)]),
                        "Nothing to write. Give cells in `cells`, or rows in `rows` with `start`.")
-        XCTAssertEqual(failure("describe_workbook", ["path": .string(folder.path + "/old.xls")]),
-                       "old.xls isn't a .csv, .tsv or .xlsx file. Older .xls, .numbers and .ods files need exporting to .xlsx or CSV first.")
+        XCTAssertEqual(failure("describe_workbook", ["path": .string(folder.path + "/book.numbers")]),
+                       "book.numbers isn't a spreadsheet file Lean Sheets reads (.csv, .tsv, .xlsx, .ods, .xls). A .numbers file needs exporting to .xlsx or CSV first.")
     }
 
     // MARK: MCP
@@ -226,10 +303,11 @@ final class SheetAgentTests: XCTestCase {
 
     func testToolsAreListedWithSchemasAndOnlyTheWriterIsMarkedAsWriting() {
         let tools = reply(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)?["result"]?["tools"]?.array ?? []
-        XCTAssertEqual(tools.compactMap { $0["name"]?.string }, ["describe_workbook", "read_range", "find", "write_cells"])
+        XCTAssertEqual(tools.compactMap { $0["name"]?.string }, ["describe_workbook", "read_range", "find", "write_cells", "insert", "delete", "sort"])
+        let readers: [JSON] = ["describe_workbook", "read_range", "find"]
         for tool in tools {
             XCTAssertEqual(tool["inputSchema"]?["type"], "object")
-            XCTAssertEqual(tool["annotations"]?["readOnlyHint"], .bool(tool["name"] != "write_cells"))
+            XCTAssertEqual(tool["annotations"]?["readOnlyHint"], .bool(readers.contains(tool["name"] ?? .null)))
         }
     }
 
