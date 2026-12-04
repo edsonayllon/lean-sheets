@@ -1,0 +1,257 @@
+import XCTest
+import SheetCore
+@testable import SheetAgent
+
+/// The tools an agent is given, run on files in a folder of their own, and the MCP messages around them.
+final class SheetAgentTests: XCTestCase {
+    var folder: URL!
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("SheetAgentTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try FileManager.default.removeItem(at: folder)
+    }
+
+    func file(_ name: String, _ text: String) throws -> String {
+        let url = folder.appendingPathComponent(name)
+        try Data(text.utf8).write(to: url)
+        return url.path
+    }
+
+    /// Two sheets: Orders (qty, price, a total per row and a sum) and Summary, which reads Orders.
+    func workbook() throws -> String {
+        let book = Workbook(sheets: [Sheet(name: "Orders"), Sheet(name: "Summary")], format: .xlsx)
+        book.setInputs(sheet: 0, [
+            CellAddress("A1")!: "Qty", CellAddress("B1")!: "Price", CellAddress("C1")!: "Total",
+            CellAddress("A2")!: "6", CellAddress("B2")!: "48", CellAddress("C2")!: "=A2*B2",
+            CellAddress("A3")!: "2", CellAddress("B3")!: "10", CellAddress("C3")!: "=A3*B3",
+            CellAddress("C4")!: "=SUM(C2:C3)",
+        ])
+        book.setInputs(sheet: 1, [CellAddress("A1")!: "All orders", CellAddress("B1")!: "=Orders!C4"])
+        let url = folder.appendingPathComponent("Orders.xlsx")
+        try book.xlsxData().write(to: url)
+        return url.path
+    }
+
+    func call(_ tool: String, _ arguments: JSON) throws -> String { try SheetTools.call(tool, arguments) }
+
+    func failure(_ tool: String, _ arguments: JSON) -> String? {
+        do { _ = try SheetTools.call(tool, arguments); return nil } catch { return (error as? SheetTools.Failure)?.message }
+    }
+
+    // MARK: Reading
+
+    func testDescribeListsSheetsSizesAndFirstRows() throws {
+        let text = try call("describe_workbook", ["path": .string(try workbook())])
+        XCTAssertEqual(text, """
+        Orders.xlsx: Excel workbook, 2 sheets
+        1. Orders: 4 rows × 3 columns (A1:C4)
+           row 1: Qty\tPrice\tTotal
+        2. Summary: 1 row × 2 columns (A1:B1)
+           row 1: All orders\t308
+        """)
+    }
+
+    func testReadRangeShowsResultsThenFormulas() throws {
+        let text = try call("read_range", ["path": .string(try workbook()), "range": "A2:C4"])
+        XCTAssertEqual(text, """
+        Orders!A2:C4
+        \tA\tB\tC
+        2\t6\t48\t288
+        3\t2\t10\t20
+        4\t\t\t308
+
+        Formulas:
+        C2\t=A2*B2
+        C3\t=A3*B3
+        C4\t=SUM(C2:C3)
+        """)
+    }
+
+    func testReadRangeTakesTheSheetFromTheRangeOrByNumber() throws {
+        let path = try workbook()
+        XCTAssertTrue(try call("read_range", ["path": .string(path), "range": "Summary!B1"]).hasPrefix("Summary!B1\n\tB\n1\t308"))
+        XCTAssertTrue(try call("read_range", ["path": .string(path), "sheet": "2"]).hasPrefix("Summary!A1:B1"))
+        XCTAssertTrue(try call("read_range", ["path": .string(path), "sheet": "summary"]).hasPrefix("Summary!A1:B1"))
+    }
+
+    func testReadRangeStopsAtTheDataAndSaysWhenThereIsMore() throws {
+        let rows = (1...(SheetTools.maxRows + 5)).map { "r\($0),x" }.joined(separator: "\n") + "\n"
+        let path = try file("long.csv", rows)
+        let text = try call("read_range", ["path": .string(path)])
+        XCTAssertTrue(text.hasPrefix("long!A1:B\(SheetTools.maxRows)\n"))
+        XCTAssertTrue(text.hasSuffix("That's part of A1:B\(SheetTools.maxRows + 5). Ask for the next range to read more."))
+        // A range that runs past the data comes back only as far as the data goes.
+        XCTAssertTrue(try call("read_range", ["path": .string(path), "range": "A204:Z900"]).hasPrefix("long!A204:B205\n"))
+    }
+
+    func testCSVCellsAreShownAsWritten() throws {
+        let path = try file("people.csv", "id,zip\n007,02134\n")
+        XCTAssertEqual(try call("read_range", ["path": .string(path)]), "people!A1:B2\n\tA\tB\n1\tid\tzip\n2\t007\t02134")
+    }
+
+    func testFindSearchesEverySheetOrOne() throws {
+        let path = try workbook()
+        XCTAssertEqual(try call("find", ["path": .string(path), "query": "308"]),
+                       "2 matches for \"308\" in Orders.xlsx\nOrders!C4\t308\nSummary!B1\t308")
+        XCTAssertEqual(try call("find", ["path": .string(path), "query": "308", "sheet": "Summary"]),
+                       "1 match for \"308\" in Orders.xlsx\nSummary!B1\t308")
+        XCTAssertEqual(try call("find", ["path": .string(path), "query": "zebra"]), "No cell in Orders.xlsx contains \"zebra\".")
+    }
+
+    // MARK: Writing
+
+    func testWriteSavesAndListsWhatRecalculatedOnEverySheet() throws {
+        let path = try workbook()
+        let text = try call("write_cells", ["path": .string(path), "cells": ["A2": 8]])
+        XCTAssertEqual(text, """
+        Saved Orders.xlsx.
+        Changed 1 cell:
+        Orders!A2\t6 → 8
+        Recalculated 3 formulas:
+        Orders!C2\t288 → 384
+        Orders!C4\t308 → 404
+        Summary!B1\t308 → 404
+        """)
+        let saved = try Workbook.open(xlsx: Data(contentsOf: URL(fileURLWithPath: path)))
+        XCTAssertEqual(saved.input(sheet: 0, CellAddress("A2")!), "8")
+        XCTAssertEqual(saved.value(sheet: 1, CellAddress("B1")!), .number(404))
+    }
+
+    func testWriteTakesRowsFormulasAndClears() throws {
+        let path = try workbook()
+        let text = try call("write_cells", [
+            "path": .string(path), "start": "A5", "rows": [[1, .number(2.5), "=A5*B5"]], "cells": ["B3": .null],
+        ])
+        XCTAssertTrue(text.contains("Orders!C5\t(empty) → 2.5  (=A5*B5)"), text)
+        XCTAssertTrue(text.contains("Orders!B3\t10 → (empty)"), text)
+        XCTAssertTrue(text.contains("Orders!C3\t20 → 0"), text)
+    }
+
+    func testDryRunLeavesTheFileAlone() throws {
+        let path = try workbook()
+        let before = try Data(contentsOf: URL(fileURLWithPath: path))
+        let text = try call("write_cells", ["path": .string(path), "cells": ["A2": "8"], "dry_run": true])
+        XCTAssertTrue(text.hasPrefix("Dry run: Orders.xlsx was not saved.\nChanged 1 cell:\nOrders!A2\t6 → 8"))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), before)
+    }
+
+    /// The promise the app makes holds for an agent's edit: only the cell that was written differs.
+    func testWritingACSVCellKeepsEveryOtherByte() throws {
+        let original = "id;name;zip\r\n007;\"Ann; A.\";02134\r\n008;Bo;10001\r\n"
+        let path = try file("people.csv", original)
+        _ = try call("write_cells", ["path": .string(path), "cells": ["B3": "Bob"]])
+        XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), original.replacingOccurrences(of: "Bo;", with: "Bob;"))
+    }
+
+    func testTabSeparatedFilesStayTabSeparated() throws {
+        let path = try file("t.tsv", "a\tb\n1\t2\n")
+        _ = try call("write_cells", ["path": .string(path), "cells": ["B2": "3"]])
+        XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "a\tb\n1\t3\n")
+    }
+
+    func testOneCallWritesOneSheetNamedByTheArgumentOrByTheCells() throws {
+        let path = try workbook()
+        let text = try call("write_cells", ["path": .string(path), "cells": ["Summary!A1": "Everything"], "dry_run": true])
+        XCTAssertTrue(text.contains("Summary!A1\tAll orders → Everything"), text)
+        let refused = "Nothing was changed. One call writes one sheet, and these cells name more than one. Write each sheet in a call of its own."
+        XCTAssertEqual(failure("write_cells", ["path": .string(path), "cells": ["Orders!A2": 1, "Summary!A1": "x"]]), refused)
+        XCTAssertEqual(failure("write_cells", ["path": .string(path), "sheet": "Orders", "cells": ["Summary!A1": "x"]]), refused)
+        XCTAssertEqual(try Workbook.open(xlsx: Data(contentsOf: URL(fileURLWithPath: path))).input(sheet: 1, CellAddress("A1")!), "All orders")
+    }
+
+    func testCellsPastTheEdgeOfASheetAreRefused() throws {
+        let path = try workbook()
+        XCTAssertEqual(failure("write_cells", ["path": .string(path), "cells": ["A1048577": 1]]),
+                       "Nothing was changed. A1048577 is past the last cell a sheet can hold (XFD1048576).")
+        XCTAssertEqual(failure("write_cells", ["path": .string(path), "cells": ["XFE1": 1]]),
+                       "Nothing was changed. XFE1 is past the last cell a sheet can hold (XFD1048576).")
+        XCTAssertEqual(failure("read_range", ["path": .string(path), "sheet": .number(1e300)]), "`sheet` is a sheet's name or its number.")
+        XCTAssertEqual(failure("write_cells", ["path": .string(path), "cells": ["A500000": 1]]),
+                       "Nothing was changed. A500000 is far past the data on Orders (its data ends at C4). Write within 10000 rows and 500 columns of it.")
+        XCTAssertNil(failure("write_cells", ["path": .string(path), "cells": ["A9000": 1], "dry_run": true]))
+    }
+
+    // MARK: Refusals an agent can act on
+
+    func testFailuresSayWhatToDoInstead() throws {
+        let path = try workbook()
+        XCTAssertEqual(failure("read_range", ["path": .string(folder.path + "/none.csv")]),
+                       "There's no readable file at \(folder.path)/none.csv. Check the path; it must be absolute.")
+        XCTAssertEqual(failure("read_range", ["path": .string(path), "sheet": "Nope"]),
+                       "There's no sheet named \"Nope\". The sheets are: Orders, Summary.")
+        XCTAssertEqual(failure("read_range", ["path": .string(path), "range": "A:A"]),
+                       "\"A:A\" isn't a range. Write one like A1:F40, or a single cell like B7.")
+        XCTAssertEqual(failure("write_cells", ["path": .string(path)]),
+                       "Nothing to write. Give cells in `cells`, or rows in `rows` with `start`.")
+        XCTAssertEqual(failure("describe_workbook", ["path": .string(folder.path + "/old.xls")]),
+                       "old.xls isn't a .csv, .tsv or .xlsx file. Older .xls, .numbers and .ods files need exporting to .xlsx or CSV first.")
+    }
+
+    // MARK: MCP
+
+    func reply(_ line: String) -> JSON? { MCPServer.handle(line: line).flatMap(JSON.parse) }
+
+    func testHandshakeClientsGetTheVersionTheyAskedForOrTheNewestOlderOne() {
+        let r = reply(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#)
+        XCTAssertEqual(r?["id"], 1)
+        XCTAssertEqual(r?["result"]?["protocolVersion"], "2025-06-18")
+        XCTAssertEqual(r?["result"]?["capabilities"], ["tools": [:]])
+        XCTAssertEqual(r?["result"]?["serverInfo"]?["name"], "lean-sheets")
+        XCTAssertNil(r?["result"]?["resultType"])
+        let other = reply(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#)
+        XCTAssertEqual(other?["result"]?["protocolVersion"], "2025-11-25")
+    }
+
+    func testNotificationsGetNoReplyAndPingGetsAnEmptyOne() {
+        XCTAssertNil(MCPServer.handle(line: #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#))
+        XCTAssertEqual(MCPServer.handle(line: #"{"jsonrpc":"2.0","id":"p","method":"ping"}"#), #"{"id":"p","jsonrpc":"2.0","result":{}}"#)
+    }
+
+    func testClientsWithoutAHandshakeAreAnsweredInTheirOwnTerms() {
+        let meta = #""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+        let discover = reply(#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{\#(meta)}}"#)
+        XCTAssertEqual(discover?["result"]?["supportedVersions"], ["2026-07-28"])
+        XCTAssertEqual(discover?["result"]?["resultType"], "complete")
+        let list = reply(#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{\#(meta)}}"#)
+        XCTAssertEqual(list?["result"]?["resultType"], "complete")
+        XCTAssertEqual(list?["result"]?["cacheScope"], "public")
+        let wrong = reply(#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2030-01-01"}}}"#)
+        XCTAssertEqual(wrong?["error"]?["code"], -32022)
+        XCTAssertEqual(wrong?["error"]?["data"], ["supported": ["2026-07-28"], "requested": "2030-01-01"])
+    }
+
+    func testToolsAreListedWithSchemasAndOnlyTheWriterIsMarkedAsWriting() {
+        let tools = reply(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)?["result"]?["tools"]?.array ?? []
+        XCTAssertEqual(tools.compactMap { $0["name"]?.string }, ["describe_workbook", "read_range", "find", "write_cells"])
+        for tool in tools {
+            XCTAssertEqual(tool["inputSchema"]?["type"], "object")
+            XCTAssertEqual(tool["annotations"]?["readOnlyHint"], .bool(tool["name"] != "write_cells"))
+        }
+    }
+
+    func testAToolCallAnswersWithTextAndAToolFailureIsNotAProtocolError() throws {
+        let path = try workbook()
+        let ok = reply(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_range","arguments":{"path":"\#(path)","range":"C4"}}}"#)
+        XCTAssertEqual(ok?["result"]?["content"], [["type": "text", "text": "Orders!C4\n\tC\n4\t308\n\nFormulas:\nC4\t=SUM(C2:C3)"]])
+        XCTAssertNil(ok?["result"]?["isError"])
+        let failed = reply(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_range","arguments":{"path":"\#(path)","sheet":"Nope"}}}"#)
+        XCTAssertEqual(failed?["result"]?["isError"], true)
+        XCTAssertNil(failed?["error"])
+    }
+
+    func testUnknownToolsMethodsAndBrokenLinesAreProtocolErrors() {
+        XCTAssertEqual(reply(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nope"}}"#)?["error"]?["code"], -32602)
+        XCTAssertEqual(reply(#"{"jsonrpc":"2.0","id":1,"method":"resources/list"}"#)?["error"]?["code"], -32601)
+        XCTAssertEqual(reply("not json")?["error"]?["code"], -32700)
+    }
+
+    func testAReplyIsAlwaysOneLine() throws {
+        let path = try file("n.csv", "a\n\"two\nlines\"\n")
+        let line = MCPServer.handle(line: #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_range","arguments":{"path":"\#(path)"}}}"#)
+        XCTAssertEqual(line?.contains("\n"), false)
+    }
+}

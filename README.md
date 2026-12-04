@@ -76,6 +76,33 @@ over or delete all of its cells, and edit the formula in its first cell. Typing 
 clearing or pasting over some of them, inserting or deleting rows or columns through the range and sorting its
 rows apart are refused, with a message that says which cells the formula fills.
 
+## For AI agents
+
+An agent pointed at a spreadsheet in a browser works by screenshot: find the cell, click, type, look again.
+`lean-sheets-mcp` gives it the file directly instead, through the [Model Context Protocol](https://modelcontextprotocol.io).
+It's a program of its own, separate from the app, built on the same engine, so an agent's edit keeps the same
+promise as yours: only the cells it wrote change.
+
+| Tool                | What the agent gets |
+| ------------------- | ------------------- |
+| `describe_workbook` | The sheets, each one's size and its first row. |
+| `read_range`        | A range as a grid, each cell as the spreadsheet shows it, then the formulas in it. At most 200 rows and 50 columns a call. |
+| `find`              | The cells whose text contains a query, in one sheet or all of them. |
+| `write_cells`       | Sets cells as if typed in (a value starting with `=` is a formula), saves the file in its own format, and lists what changed and what the formulas that depend on it now show. `dry_run` shows the result without saving. |
+
+Build it and tell your agent where it is. For Claude Code:
+
+```sh
+swift build -c release --product lean-sheets-mcp
+claude mcp add lean-sheets -- "$(swift build -c release --show-bin-path)/lean-sheets-mcp"
+```
+
+It talks over stdin and stdout and uses no network. It's written to answer clients that open with a handshake
+(protocol versions up to 2025-11-25) and ones that don't (2026-07-28), and its tests hold it to those messages,
+but it hasn't been run against a real client yet. Each call opens the file, does one thing and closes it. A
+write is saved straight away, so if the same file is open in Lean Sheets with unsaved changes, save there first.
+Rows and columns can't be inserted, deleted or sorted through it yet.
+
 ## What it doesn't do (yet)
 
 - Colours and borders aren't shown or edited, though they're kept in the file. Merged cells show as separate
@@ -105,7 +132,10 @@ The app follows four principles, **Full, Alive, Abiding and Light**, described i
 Sources/SheetCore    the CSV, XLSX, ZIP and formula engine (no AppKit; builds and tests on Linux)
 Sources/CZlib        the system zlib, for reading and writing the zip inside an .xlsx
 Sources/LeanSheets   the Mac app (AppKit)
+Sources/SheetAgent   the tools an AI agent gets and the MCP server that offers them (no AppKit; tested on Linux)
+Sources/lean-sheets-mcp  that server as a program, over stdin and stdout
 Tests/SheetCoreTests round-trip, formula and format tests, using only synthetic files
+Tests/SheetAgentTests the agent's tools on real files, and the MCP messages around them
 Tests/LeanSheetsTests the app driven as a person drives it: type, cut, paste, undo (Mac only)
 scripts/             building the app bundle and drawing its icon
 ```

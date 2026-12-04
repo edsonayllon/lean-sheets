@@ -11,6 +11,11 @@ var targets: [Target] = [
     ),
     .target(name: "SheetCore", dependencies: ["CZlib"], path: "Sources/SheetCore"),
     .testTarget(name: "SheetCoreTests", dependencies: ["SheetCore"], path: "Tests/SheetCoreTests"),
+    // What an AI agent can do to a spreadsheet file, and the MCP server that offers it. No AppKit either, so it
+    // builds and is tested on Linux, and it's a program of its own: the app doesn't carry it.
+    .target(name: "SheetAgent", dependencies: ["SheetCore"], path: "Sources/SheetAgent"),
+    .executableTarget(name: "lean-sheets-mcp", dependencies: ["SheetAgent"], path: "Sources/lean-sheets-mcp"),
+    .testTarget(name: "SheetAgentTests", dependencies: ["SheetAgent", "SheetCore"], path: "Tests/SheetAgentTests"),
 ]
 
 #if os(macOS)
