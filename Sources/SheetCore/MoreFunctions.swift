@@ -6,8 +6,13 @@ extension Evaluator {
     /// Functions here that read whole ranges, and which of their arguments do (see `rangeArguments`).
     static func moreRangeArguments(_ name: String, count: Int) -> Set<Int>?? {
         switch name {
-        case "SUMPRODUCT", "SUMSQ", "GCD", "LCM", "MODE", "MODE.SNGL", "GEOMEAN", "CORREL", "SLOPE", "INTERCEPT":
+        case "SUMPRODUCT", "SUMSQ", "GCD", "LCM", "MODE", "MODE.SNGL", "GEOMEAN", "CORREL", "SLOPE", "INTERCEPT",
+             "AVERAGEA", "MAXA", "MINA":
             return .some(nil)
+        case "XMATCH": return [1]
+        case "LOOKUP": return [1, 2]
+        case "SUBTOTAL": return Set(1..<max(1, count))
+        case "YEARFRAC", "DAYS360", "ISOWEEKNUM", "TEXTBEFORE", "TEXTAFTER", "FIXED", "NUMBERVALUE": return []
         case "LARGE", "SMALL", "PERCENTILE", "PERCENTILE.INC", "QUARTILE", "QUARTILE.INC", "IRR", "ROW", "COLUMN",
              "ROWS", "COLUMNS":
             return [0]
@@ -67,6 +72,30 @@ extension Evaluator {
         let first = NumberFormat.serial(year: y, month: m, day: 1)
         let next = NumberFormat.serial(year: y + m / 12, month: m % 12 + 1, day: 1)
         return first + Double(min(day, Int(next - first))) - 1 - (host.date1904 ? 1462 : 0)
+    }
+
+    /// Whether two values are the same kind of thing (both numbers, both text), so one can be looked up among the other.
+    private func sameKind(_ a: CellValue, _ b: CellValue) -> Bool {
+        switch (a, b) {
+        case (.number, .number), (.text, .text), (.bool, .bool): return true
+        default: return false
+        }
+    }
+
+    private func days360(_ start: Double, _ end: Double, european: Bool) -> Double {
+        let p = NumberFormat.dateParts(start, date1904: host.date1904), q = NumberFormat.dateParts(end, date1904: host.date1904)
+        var d1 = p.day, d2 = q.day
+        if european {
+            d1 = min(d1, 30)
+            d2 = min(d2, 30)
+        } else {
+            // A start on the last day of February counts as the 30th, as a 31st does; an end on the 31st
+            // counts as the 30th when the start is on the 30th or later.
+            let startEndsFebruary = p.month == 2 && dayNumber(year: p.year, month: 2, day: 31) == start
+            if startEndsFebruary || d1 == 31 { d1 = 30 }
+            if d2 == 31, d1 >= 30 { d2 = 30 }
+        }
+        return Double((q.year - p.year) * 360 + (q.month - p.month) * 30 + (d2 - d1))
     }
 
     private func isWeekend(_ serial: Double) -> Bool {
@@ -213,7 +242,64 @@ extension Evaluator {
             default: return sxx == 0 ? .error("#DIV/0!") : .number(my - sxy / sxx * mx)
             }
 
+        case "AVERAGEA", "MAXA", "MINA":
+            // Like AVERAGE, MAX and MIN, with text counted as 0 and TRUE as 1.
+            var ns: [Double] = []
+            for (v, _) in values(args) {
+                switch v {
+                case .number(let x): ns.append(x)
+                case .bool(let b): ns.append(b ? 1 : 0)
+                case .text: ns.append(0)
+                case .error: return v
+                case .empty: continue
+                }
+            }
+            if name == "AVERAGEA" { return ns.isEmpty ? .error("#DIV/0!") : .number(ns.reduce(0, +) / Double(ns.count)) }
+            return .number((name == "MAXA" ? ns.max() : ns.min()) ?? 0)
+        case "SUBTOTAL":
+            // One of eleven totals, picked by number. 101 to 111 are the same ones, for sheets with hidden
+            // rows, which Lean Sheets doesn't have.
+            let kinds = ["AVERAGE", "COUNT", "COUNTA", "MAX", "MIN", "PRODUCT", "STDEV", "STDEV.P", "SUM", "VAR", "VAR.P"]
+            guard args.count >= 2, let which = n(0)?.clampedInt else { return value }
+            let index = (which > 100 ? which - 100 : which) - 1
+            guard kinds.indices.contains(index) else { return value }
+            return call(kinds[index], Array(args.dropFirst()))
+
         // Looking things up
+        case "XMATCH":
+            // Where a value is in a row or column: exactly (0), or else the next smaller (-1) or larger (1),
+            // or by wildcard (2); from the start, or with -1 from the end.
+            guard args.count >= 2, let table = grid(args[1]) else { return .error("#N/A") }
+            let list = table.count == 1 ? table[0] : table.map { $0.first ?? .empty }
+            let key = arg(args, 0)
+            guard let mode = opt(2, 0)?.clampedInt, let search = opt(3, 1)?.clampedInt else { return value }
+            let order = search < 0 ? Array(list.indices.reversed()) : Array(list.indices)
+            for i in order where mode == 2 ? lookupEqual(list[i], key) : compare(list[i], key) == 0 && sameKind(list[i], key) {
+                return .number(Double(i + 1))
+            }
+            guard mode == 1 || mode == -1 else { return .error("#N/A") }
+            var best: Int?
+            for i in order where sameKind(list[i], key) {
+                let c = compare(list[i], key)
+                guard mode == 1 ? c > 0 : c < 0 else { continue }
+                if let b = best, mode == 1 ? compare(list[i], list[b]) >= 0 : compare(list[i], list[b]) <= 0 { continue }
+                best = i
+            }
+            return best.map { .number(Double($0 + 1)) } ?? .error("#N/A")
+        case "LOOKUP":
+            // The last entry of a sorted row or column that isn't past the value, or what's beside it in another.
+            guard args.count >= 2, let table = grid(args[1]) else { return .error("#N/A") }
+            let wide = (table.first?.count ?? 0) > table.count
+            let keys = wide ? table.first ?? [] : table.map { $0.first ?? .empty }
+            var results = wide ? table.last ?? [] : table.map { $0.last ?? .empty }
+            if args.count > 2, let other = grid(args[2]) { results = other.count == 1 ? other[0] : other.map { $0.first ?? .empty } }
+            let key = arg(args, 0)
+            var found: Int?
+            for (i, k) in keys.enumerated() where sameKind(k, key) {
+                if compare(k, key) <= 0 { found = i } else { break }
+            }
+            guard let found, results.indices.contains(found) else { return .error("#N/A") }
+            return results[found]
         case "ROW", "COLUMN":
             if args.isEmpty {
                 guard let cell else { return value }
@@ -295,6 +381,45 @@ extension Evaluator {
                 if works(d) { left -= 1 }
             }
             return .number(d)
+
+        case "ISOWEEKNUM":
+            // The week its Thursday falls in, counting from the year's first Thursday.
+            guard let date = day(args, 0) else { return value }
+            let weekday = (NumberFormat.dateParts(date, date1904: host.date1904).weekday + 6) % 7  // 0 is Monday
+            let thursday = date - Double(weekday) + 3
+            let year = NumberFormat.dateParts(thursday, date1904: host.date1904).year
+            return .number(((thursday - dayNumber(year: year, month: 1, day: 1)) / 7).rounded(.down) + 1)
+        case "DAYS360":
+            // Days between two dates as if every month had 30 days, the American way or (TRUE) the European.
+            guard let start = day(args, 0), let end = day(args, 1) else { return value }
+            let european = bool(args.count > 2 ? arg(args, 2) : .bool(false)) ?? false
+            return .number(days360(start, end, european: european))
+        case "YEARFRAC":
+            guard let a = day(args, 0), let b = day(args, 1), let basis = opt(2, 0)?.clampedInt else { return value }
+            let start = min(a, b), end = max(a, b)
+            switch basis {
+            case 0: return .number(days360(start, end, european: false) / 360)
+            case 2: return .number((end - start) / 360)
+            case 3: return .number((end - start) / 365)
+            case 4: return .number(days360(start, end, european: true) / 360)
+            case 1:
+                // Actual days over the length of the year: the year's own, a leap year's if the span of up
+                // to a year crosses a February 29, or the average of the years a longer span touches.
+                let p = NumberFormat.dateParts(start, date1904: host.date1904), q = NumberFormat.dateParts(end, date1904: host.date1904)
+                func leap(_ y: Int) -> Bool { (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 }
+                let length: Double
+                if p.year == q.year {
+                    length = leap(p.year) ? 366 : 365
+                } else if end <= dayNumber(year: p.year + 1, month: p.month, day: p.day) {
+                    let crosses = (leap(p.year) && start <= dayNumber(year: p.year, month: 2, day: 29))
+                        || (leap(q.year) && end >= dayNumber(year: q.year, month: 2, day: 29))
+                    length = crosses ? 366 : 365
+                } else {
+                    length = Double((p.year...q.year).reduce(0) { $0 + (leap($1) ? 366 : 365) }) / Double(q.year - p.year + 1)
+                }
+                return .number((end - start) / length)
+            default: return num
+            }
 
         // Money over time
         case "PMT", "FV", "PV", "NPER":
@@ -392,6 +517,35 @@ extension Evaluator {
             case .error(let e): return .error(e)
             default: return .number(0)
             }
+        case "TEXTBEFORE", "TEXTAFTER":
+            // The text before or after the nth time a delimiter appears; a negative n counts from the end.
+            let whole = text(arg(args, 0)), delimiter = text(arg(args, 1))
+            guard let instance = opt(2, 1)?.clampedInt, instance != 0, !delimiter.isEmpty else { return value }
+            var found: [Range<String.Index>] = []
+            var from = whole.startIndex
+            while let r = whole.range(of: delimiter, range: from..<whole.endIndex) { found.append(r); from = r.upperBound }
+            let index = instance > 0 ? instance - 1 : found.count + instance
+            guard found.indices.contains(index) else { return .error("#N/A") }
+            return .text(String(name == "TEXTBEFORE" ? whole[..<found[index].lowerBound] : whole[found[index].upperBound...]))
+        case "FIXED":
+            // A number as text, rounded, with thousands separators unless told not to.
+            guard let x = n(0), let places = opt(1, 2)?.clampedInt, places <= 100 else { return value }
+            let plain = bool(args.count > 2 ? arg(args, 2) : .bool(false)) ?? false
+            let scale = pow(10, Double(places))
+            let rounded = ((x * scale).magnitude + 0.5).rounded(.down) / scale * (x < 0 ? -1 : 1)
+            let code = (plain ? "0" : "#,##0") + (places > 0 ? "." + String(repeating: "0", count: places) : "")
+            return .text(NumberFormat.format(rounded, code: code, date1904: host.date1904))
+        case "NUMBERVALUE":
+            // Text as a number, told which characters mark the decimals and the thousands.
+            var t = text(arg(args, 0)).filter { !$0.isWhitespace }
+            let decimal = args.count > 1 ? text(arg(args, 1)) : ".", group = args.count > 2 ? text(arg(args, 2)) : ","
+            guard let d = decimal.first, d != group.first else { return value }
+            if t.isEmpty { return .number(0) }
+            var percents = 0.0
+            while t.hasSuffix("%") { t.removeLast(); percents += 1 }
+            if let g = group.first { t.removeAll { $0 == g } }
+            guard t.filter({ $0 == d }).count <= 1, let x = Double(t.replacingOccurrences(of: String(d), with: ".")) else { return value }
+            return .number(x / pow(100, percents))
         case "ISLOGICAL": if case .bool = arg(args, 0) { return .bool(true) }; return .bool(false)
         case "ISNONTEXT": if case .text = arg(args, 0) { return .bool(false) }; return .bool(true)
 

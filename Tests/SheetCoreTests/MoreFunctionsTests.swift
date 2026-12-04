@@ -143,6 +143,53 @@ final class MoreFunctionsTests: XCTestCase {
         XCTAssertEqual(eval("=ISNONTEXT(\"x\")"), .bool(false))
     }
 
+    func testTheThirdSet() {
+        let fruit = [["apple", "5"], ["grape", "9"], ["pear", "12"], ["plum", "20"]]
+        close("=XMATCH(\"pear\",A1:A4)", 3, fruit)
+        close("=XMATCH(\"p*\",A1:A4,2)", 3, fruit)
+        close("=XMATCH(\"p*\",A1:A4,2,-1)", 4, fruit)
+        close("=XMATCH(10,B1:B4,-1)", 2, fruit)  // the next smaller, 9
+        close("=XMATCH(10,B1:B4,1)", 3, fruit)  // the next larger, 12
+        XCTAssertEqual(eval("=XMATCH(\"kiwi\",A1:A4)", fruit), .error("#N/A"))
+        XCTAssertEqual(eval("=LOOKUP(10,B1:B4,A1:A4)", fruit), .text("grape"))
+        XCTAssertEqual(eval("=LOOKUP(\"pear\",A1:B4)", fruit), .number(12))
+        XCTAssertEqual(eval("=LOOKUP(1,B1:B4,A1:A4)", fruit), .error("#N/A"))
+
+        close("=YEARFRAC(DATE(2012,1,1),DATE(2012,7,30))", 0.58055556)
+        close("=YEARFRAC(DATE(2012,1,1),DATE(2012,7,30),1)", 0.57650273)
+        close("=YEARFRAC(DATE(2012,1,1),DATE(2012,7,30),3)", 0.57808219)
+        close("=YEARFRAC(DATE(2012,1,1),DATE(2014,1,1),1)", 731.0 / (1096.0 / 3))
+        close("=DAYS360(DATE(2011,1,30),DATE(2011,2,1))", 1)
+        close("=DAYS360(DATE(2011,1,1),DATE(2011,12,31))", 360)
+        close("=DAYS360(DATE(2011,1,1),DATE(2011,12,31),TRUE)", 359)
+        close("=ISOWEEKNUM(DATE(2012,3,9))", 10)
+        close("=ISOWEEKNUM(DATE(2021,1,1))", 53)  // a Friday, still in 2020's last week
+        close("=ISOWEEKNUM(DATE(2024,12,30))", 1)  // a Monday, already in 2025's first
+
+        XCTAssertEqual(eval("=TEXTBEFORE(\"a-b-c\",\"-\")"), .text("a"))
+        XCTAssertEqual(eval("=TEXTBEFORE(\"a-b-c\",\"-\",2)"), .text("a-b"))
+        XCTAssertEqual(eval("=TEXTAFTER(\"a-b-c\",\"-\",-1)"), .text("c"))
+        XCTAssertEqual(eval("=TEXTAFTER(\"name@example.com\",\"@\")"), .text("example.com"))
+        XCTAssertEqual(eval("=TEXTAFTER(\"abc\",\"-\")"), .error("#N/A"))
+        XCTAssertEqual(eval("=FIXED(1234.567,1)"), .text("1,234.6"))
+        XCTAssertEqual(eval("=FIXED(1234.567)"), .text("1,234.57"))
+        XCTAssertEqual(eval("=FIXED(-1234.567,1,TRUE)"), .text("-1234.6"))
+        close("=NUMBERVALUE(\"2.500,27\",\",\",\".\")", 2500.27)
+        close("=NUMBERVALUE(\"3.5%\")", 0.035)
+        XCTAssertEqual(eval("=NUMBERVALUE(\"abc\")"), .error("#VALUE!"))
+
+        let mixed = [["10", "x"], ["20", "TRUE"], ["30", ""]]
+        close("=SUBTOTAL(9,A1:A3)", 60, mixed)
+        close("=SUBTOTAL(1,A1:A3)", 20, mixed)
+        close("=SUBTOTAL(104,A1:A3)", 30, mixed)
+        XCTAssertEqual(eval("=SUBTOTAL(12,A1:A3)", mixed), .error("#VALUE!"))
+        // Text counts as 0 (in a CSV, "TRUE" is text too) and the blank isn't counted.
+        close("=AVERAGEA(A1:B3)", 12, mixed)
+        close("=AVERAGEA(TRUE,3)", 2)
+        close("=MAXA(B1:B3,TRUE)", 1, mixed)
+        close("=MINA(B1:B3)", 0, mixed)
+    }
+
     /// The names Excel added in 2010 go into the file with their prefix, or Excel shows #NAME?.
     func testNewerNamesAreStoredWithTheirPrefix() throws {
         let book = Workbook.blank()

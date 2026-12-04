@@ -40,7 +40,8 @@ indirect enum Expr {
 /// Functions newer than Excel 2007 are stored with an "_xlfn." prefix in the file.
 let futureFunctions: Set<String> = ["CONCAT", "TEXTJOIN", "IFNA", "XLOOKUP", "IFS", "MAXIFS", "MINIFS", "SWITCH",
                                     "XOR", "DAYS", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P", "UNIQUE", "SORT", "FILTER",
-                                    "RANK.EQ", "PERCENTILE.INC", "QUARTILE.INC", "MODE.SNGL"]
+                                    "RANK.EQ", "PERCENTILE.INC", "QUARTILE.INC", "MODE.SNGL",
+                                    "XMATCH", "TEXTBEFORE", "TEXTAFTER", "ISOWEEKNUM", "NUMBERVALUE"]
 /// Of those, the ones Excel stores as "_xlfn._xlws.".
 let worksheetFutureFunctions: Set<String> = ["SORT", "FILTER"]
 

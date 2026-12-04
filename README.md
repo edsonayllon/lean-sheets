@@ -13,7 +13,7 @@ keep hundreds of megabytes of office software around for that.
   below).
 - **Edits** like a spreadsheet: type to replace a cell, double-click or press F2 to edit one, Return and Tab to move,
   arrow keys, shift-click and drag to select, and Cut, Copy and Paste with other apps (tab-separated).
-- **Calculates** formulas as you type: `=SUM(B2:B40)`, `=VLOOKUP(...)`, `=IF(...)`, `=SUMIFS(...)` and about 150
+- **Calculates** formulas as you type: `=SUM(B2:B40)`, `=VLOOKUP(...)`, `=IF(...)`, `=SUMIFS(...)` and about 160
   more (see below). The bottom bar shows the sum, average, minimum and maximum of whatever is selected.
 - **Rows and columns:** insert or delete rows and columns, with formulas updating to match. Sort by any column (a
   title row stays on top), fill down (⌘D) and right (⌘R), and drag a column edge to resize it (double-click the edge
@@ -70,11 +70,11 @@ and other sheets with `Sheet2!B3` or `'My Sheet'!B3`.
 | Kind        | Functions |
 | ----------- | --------- |
 | Math        | SUM, PRODUCT, SUMPRODUCT, SUMSQ, ABS, ROUND, ROUNDUP, ROUNDDOWN, INT, TRUNC, MOD, QUOTIENT, SQRT, POWER, EXP, LN, LOG, LOG10, PI, SIGN, CEILING, FLOOR, MROUND, EVEN, ODD, GCD, LCM, FACT, COMBIN, RAND, RANDBETWEEN, SIN, COS, TAN, ASIN, ACOS, ATAN, ATAN2, RADIANS, DEGREES |
-| Statistics  | AVERAGE, MIN, MAX, MEDIAN, MODE, STDEV(.S/.P), VAR(.S/.P), COUNT, COUNTA, COUNTBLANK, LARGE, SMALL, RANK, PERCENTILE, QUARTILE, GEOMEAN, CORREL, SLOPE, INTERCEPT |
+| Statistics  | AVERAGE, MIN, MAX, MEDIAN, MODE, STDEV(.S/.P), VAR(.S/.P), COUNT, COUNTA, COUNTBLANK, SUBTOTAL, AVERAGEA, MAXA, MINA, LARGE, SMALL, RANK, PERCENTILE, QUARTILE, GEOMEAN, CORREL, SLOPE, INTERCEPT |
 | Conditional | IF, IFS, IFERROR, IFNA, AND, OR, XOR, NOT, SWITCH, CHOOSE, SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, MAXIFS, MINIFS |
-| Lookup      | VLOOKUP, HLOOKUP, XLOOKUP, INDEX, MATCH, INDIRECT, OFFSET, ROW, COLUMN, ROWS, COLUMNS |
-| Text        | LEN, LEFT, RIGHT, MID, UPPER, LOWER, PROPER, TRIM, CLEAN, CONCAT, CONCATENATE, TEXTJOIN, SUBSTITUTE, REPLACE, FIND, SEARCH, REPT, EXACT, VALUE, TEXT, CHAR, CODE, T, N |
-| Dates       | TODAY, NOW, DATE, TIME, DATEVALUE, YEAR, MONTH, DAY, WEEKDAY, WEEKNUM, HOUR, MINUTE, SECOND, DAYS, DATEDIF, EDATE, EOMONTH, NETWORKDAYS, WORKDAY |
+| Lookup      | VLOOKUP, HLOOKUP, XLOOKUP, INDEX, MATCH, XMATCH, LOOKUP, INDIRECT, OFFSET, ROW, COLUMN, ROWS, COLUMNS |
+| Text        | LEN, LEFT, RIGHT, MID, UPPER, LOWER, PROPER, TRIM, CLEAN, CONCAT, CONCATENATE, TEXTJOIN, SUBSTITUTE, REPLACE, FIND, SEARCH, TEXTBEFORE, TEXTAFTER, REPT, EXACT, VALUE, NUMBERVALUE, TEXT, FIXED, CHAR, CODE, T, N |
+| Dates       | TODAY, NOW, DATE, TIME, DATEVALUE, YEAR, MONTH, DAY, WEEKDAY, WEEKNUM, ISOWEEKNUM, HOUR, MINUTE, SECOND, DAYS, DAYS360, YEARFRAC, DATEDIF, EDATE, EOMONTH, NETWORKDAYS, WORKDAY |
 | Money       | PMT, FV, PV, NPER, RATE, NPV, IRR |
 | Information | ISBLANK, ISNUMBER, ISTEXT, ISNONTEXT, ISLOGICAL, ISERROR, ISNA, ISEVEN, ISODD, NA |
 
