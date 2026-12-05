@@ -123,6 +123,7 @@ struct Evaluator {
             return .value(binary(op, evaluate(l), evaluate(r)))
         case .call(let name, let args):
             if let reference = referenceCall(name, args) { return reference }
+            if let block = arrayCall(name, args) { return block }
             if arrayMode, let lifted = liftedCall(name, args) { return lifted }
             return .value(call(name, args))
         }

@@ -62,6 +62,20 @@ struct XLSXSheetState: Equatable {
     var unmarkedRanges = false
     var rowAttrs: [Int: [XMLAttribute]] = [:]
     var colAttrs: [Int: [XMLAttribute]] = [:]
+    /// The cells of the spilling formulas taken up from the file (see `Workbook.adoptSpills`), as the file has
+    /// them. One that still shows what the file has is written back exactly so.
+    var spillOriginals: [CellAddress: SpillOriginal] = [:]
+}
+
+/// A cell of a spilling formula as the file has it: its XML, and what must still hold for that XML to be right.
+struct SpillOriginal: Equatable {
+    var xml: String
+    var value: CellValue
+    /// The formula, in its own cell; empty in the cells it fills.
+    var input: String
+    var style: Int?
+    /// In the formula's own cell, the range it fills.
+    var range: CellRange?
 }
 
 public struct Sheet: Equatable {
@@ -177,6 +191,32 @@ public final class Workbook: FormulaHost {
     private var parsed: [String: Expr] = [:]
     private struct Key: Hashable { var sheet: Int; var cell: CellAddress }
 
+    /// The formulas on a sheet that fill cells beyond their own (see "Formulas that spill"), and what they fill.
+    struct SpillMap {
+        /// Each such formula's whole result, by its cell.
+        var grids: [CellAddress: [[CellValue]]] = [:]
+        /// The ones with something in the way, which show #SPILL! and fill nothing.
+        var blocked = Set<CellAddress>()
+        /// The cells filled, each with the cell of the formula that fills it.
+        var cover: [CellAddress: CellAddress] = [:]
+    }
+    /// Kept like `memo`: worked out when first asked for and thrown away by any change.
+    private var spillMaps: [Int: SpillMap] = [:]
+    private var spillAnchors: [Int: [CellAddress]] = [:]
+    private var spillAnchorSets: [Int: Set<CellAddress>] = [:]
+    /// Maps made from inside another formula's working out, which that formula's own cell was missing from.
+    /// They serve until the outermost one is done, and are then made again properly.
+    private var provisionalSpills: [Int: SpillMap] = [:]
+    /// The map of a sheet while it's being worked out, as far as it has got.
+    private var spillsInProgress: [Int: SpillMap] = [:]
+    private var spillBodies: [String: Bool] = [:]
+    /// While the workbook is being written as .xlsx: the number that marks a formula as one that spills in
+    /// that file, and whether any formula took it.
+    var spillMark: Int?
+    var usedSpillMark = false
+    /// Set when a formula being worked out is read again, or a cell it fills is: it depends on itself.
+    private var readItself = false
+
     // Evaluation recurses once per formula it reads, so a long chain (a running balance down 20,000 rows) would
     // overflow the stack. Past `maxDepth` levels the evaluation stops, remembers the cell it reached in `tooDeep`
     // (outside the values, so IFERROR can't hide it), and memoizes nothing; the driver evaluates that cell first,
@@ -223,6 +263,7 @@ public final class Workbook: FormulaHost {
     public static func open(xlsx data: Data) throws -> Workbook {
         let book = try XLSXReader.read(data)
         book.checkArrayFormulas()
+        book.adoptSpills()
         return book
     }
 
@@ -300,19 +341,23 @@ public final class Workbook: FormulaHost {
             extent = originalExtent
         }
         let sheet = sheets[index]
-        let used = sheet.usedSize
+        // A workbook is written as what's on screen, which takes in the cells that formulas fill. A text file
+        // keeps its formulas, and those cells are worked out again when it's next opened.
+        let used = keepFormulas ? sheet.usedSize : usedSize(sheet: index)
         let rowCount = max(used.rows, min(sheet.rows.count, extent.rows))
         let colLimit = max(used.cols, extent.cols)
         var rows: [[String]] = []
         rows.reserveCapacity(rowCount)
         for r in 0..<rowCount {
-            let row = sheet.rows[r]
-            let width = min(row.count, colLimit)
+            let typed = r < sheet.rows.count ? sheet.rows[r] : []
+            let width = keepFormulas ? min(typed.count, colLimit) : colLimit
             var out: [String] = []
             out.reserveCapacity(width)
             for c in 0..<width {
-                out.append(keepFormulas ? row[c] : display(sheet: index, CellAddress(row: r, col: c)).text)
+                out.append(keepFormulas ? typed[c] : display(sheet: index, CellAddress(row: r, col: c)).text)
             }
+            // A row is as long as what it holds, as before: only what's shown past its typed cells adds to it.
+            if !keepFormulas { while out.count > typed.count, out.last == "" { out.removeLast() } }
             rows.append(out)
         }
         // Rows nobody touched go back exactly as they were read (quotes, spacing and all).
@@ -337,7 +382,7 @@ public final class Workbook: FormulaHost {
     public func value(sheet s: Int, _ a: CellAddress) -> CellValue {
         guard s >= 0, s < sheets.count else { return .error("#REF!") }
         let input = sheets[s].input(a)
-        if input.isEmpty { return .empty }
+        if input.isEmpty { return spilledValue(sheet: s, a) ?? .empty }
         if let meta = sheets[s].xlsx?.cells[a] {
             if meta.arrayMember != nil, let v = arrayMemberValue(sheet: s, a, meta) { return v }
             // A value nobody changed is the file's own (its exact number, its text, its error). An entry a
@@ -395,10 +440,18 @@ public final class Workbook: FormulaHost {
     /// (or the one they showed when they were copied), so it's the result the cell shows now.
     public func shownInput(sheet s: Int, _ a: CellAddress) -> String {
         let input = sheets[s].input(a)
-        guard !input.isEmpty, let meta = sheets[s].xlsx?.cells[a], meta.arrayMember != nil,
-              let v = arrayMemberValue(sheet: s, a, meta) else { return input }
-        // What the file stored stands for the file's value. Nothing else that's stored stands for anything.
-        if meta.fromFile, input == meta.originalInput, Workbook.sameResult(v, meta.originalValue) { return input }
+        let v: CellValue
+        if input.isEmpty {
+            // A cell a formula's result reaches shows that result, typed the way it would be.
+            guard let spilled = spilledValue(sheet: s, a) else { return input }
+            v = spilled
+        } else {
+            guard let meta = sheets[s].xlsx?.cells[a], meta.arrayMember != nil,
+                  let member = arrayMemberValue(sheet: s, a, meta) else { return input }
+            // What the file stored stands for the file's value. Nothing else that's stored stands for anything.
+            if meta.fromFile, input == meta.originalInput, Workbook.sameResult(member, meta.originalValue) { return input }
+            v = member
+        }
         switch v {
         case .empty: return ""
         case .number(let n):
@@ -663,7 +716,15 @@ public final class Workbook: FormulaHost {
     /// formulas, so they're still array formulas where they're pasted. A `cut` also takes the file's results of
     /// those that keep them.
     public func copiedCells(sheet s: Int, _ range: CellRange, cut: Bool = false) -> (cells: [[String]], arrays: [ArrayCopy]) {
-        let cells = range.rows.map { r in range.cols.map { shownInput(sheet: s, CellAddress(row: r, col: $0)) } }
+        // A cell a spilling formula fills goes along as what it shows, unless the formula is copied too: then
+        // it goes as nothing, and the copy fills it again where it lands.
+        let cells = range.rows.map { r in
+            range.cols.map { c -> String in
+                let at = CellAddress(row: r, col: c)
+                if let anchor = spillAnchor(sheet: s, at), range.contains(anchor) { return "" }
+                return shownInput(sheet: s, at)
+            }
+        }
         guard let metas = sheets[s].xlsx?.cells else { return (cells, []) }
         var arrays: [ArrayCopy] = []
         for r in range.rows {
@@ -736,8 +797,13 @@ public final class Workbook: FormulaHost {
     }
 
     private func formulaValue(sheet s: Int, _ a: CellAddress, body: String) -> CellValue {
-        if let v = memo[s]?[a] { return v }
         let key = Key(sheet: s, cell: a)
+        // A formula read while it's being worked out reads itself.
+        if inProgress.contains(key) {
+            readItself = true
+            return .error("#CIRC!")
+        }
+        if let v = memo[s]?[a] { return v }
         if !driving { return drive(key) }
         // Once the limit is hit this pass is thrown away, so stop at once: re-walking every other branch
         // without the memo would grow exponentially (a formula that reads the previous row twice).
@@ -748,18 +814,27 @@ public final class Workbook: FormulaHost {
             return .error("#CIRC!")  // never memoized or shown: the driver retries once `key` has a value
         }
         if inProgress.contains(key) { return .error("#CIRC!") }
+        let expr = expression(body)
+        // A formula that spills is worked out with the others on its sheet, which settles what each may fill.
+        if spills(sheet: s, a, body: body) {
+            let map = spillMap(s)
+            let v: CellValue
+            if map.blocked.contains(a) {
+                v = .error("#SPILL!")
+                if tooDeep == nil, spillsInProgress[s] == nil { memo[s, default: [:]][a] = v }
+                return v
+            } else if let grid = map.grids[a] ?? (spillsInProgress[s] != nil ? spillGrid(sheet: s, a, expr) : nil), !grid.isEmpty {
+                v = grid.first?.first ?? .empty
+                if tooDeep == nil, spillsInProgress[s] == nil { memo[s, default: [:]][a] = v }
+                return v
+            }
+            // No result as a block: on to the ordinary way.
+        }
         depth += 1
         defer { depth -= 1 }
         inProgress.insert(key)
         defer { inProgress.remove(key) }
 
-        let expr: Expr
-        if let e = parsed[body] {
-            expr = e
-        } else {
-            expr = Formula.parse(body)
-            parsed[body] = expr
-        }
         var v: CellValue
         if sheets[s].xlsx?.cells[a]?.array == true {
             let grid = Evaluator(host: self, sheet: s, arrayMode: true, cell: a).evaluateArray(expr)
@@ -779,8 +854,280 @@ public final class Workbook: FormulaHost {
         return v
     }
 
+    private func expression(_ body: String) -> Expr {
+        if let e = parsed[body] { return e }
+        let e = Formula.parse(body)
+        parsed[body] = e
+        return e
+    }
+
+    // MARK: Formulas that spill
+
+    /// Whether the formula in a cell is one that fills the cells beside and below it with its result: one made
+    /// with UNIQUE, FILTER, SORT and their like, typed here. Only its own cell holds anything. The cells it
+    /// fills are worked out when they're read, so they grow and shrink with the data, and something typed in
+    /// one of them leaves it there and turns the formula to #SPILL!. An array formula from a file that
+    /// Lean Sheets keeps as the file had it, with its fixed range, isn't one of these.
+    private func spills(sheet s: Int, _ a: CellAddress, body: String) -> Bool {
+        if let meta = sheets[s].xlsx?.cells[a] {
+            if meta.array || meta.arrayMember != nil { return false }
+            // A formula the file has as an ordinary one, still as the file has it, stays one: Excel gives it one cell.
+            if meta.fromFile, meta.originalInput == sheets[s].input(a) { return false }
+        }
+        if let known = spillBodies[body] { return known }
+        let answer = Evaluator.spills(expression(body))
+        spillBodies[body] = answer
+        return answer
+    }
+
+    /// The cells of a sheet whose formulas spill, top row first.
+    private func anchors(sheet s: Int) -> [CellAddress] {
+        if let known = spillAnchors[s] { return known }
+        var found: [CellAddress] = []
+        for (r, row) in sheets[s].rows.enumerated() {
+            for (c, input) in row.enumerated() where input.hasPrefix("=") {
+                let a = CellAddress(row: r, col: c)
+                if spills(sheet: s, a, body: String(input.dropFirst())) { found.append(a) }
+            }
+        }
+        spillAnchors[s] = found
+        spillAnchorSets[s] = Set(found)
+        return found
+    }
+
+    private func isAnchor(sheet s: Int, _ a: CellAddress) -> Bool {
+        if spillAnchorSets[s] == nil { _ = anchors(sheet: s) }
+        return spillAnchorSets[s]?.contains(a) ?? false
+    }
+
+    /// A spilling formula's whole result. An empty cell in it reads as 0, as Excel has it.
+    private func spillGrid(sheet s: Int, _ a: CellAddress, _ expr: Expr) -> [[CellValue]] {
+        let key = Key(sheet: s, cell: a)
+        guard !inProgress.contains(key) else { return [[.error("#CIRC!")]] }
+        inProgress.insert(key)
+        defer { inProgress.remove(key) }
+        let before = readItself
+        readItself = false
+        defer { readItself = readItself || before }
+        let grid = Evaluator(host: self, sheet: s, arrayMode: true, cell: a).evaluateArray(expr)
+        // One that reads its own cell, or a cell it fills, has no answer: it's a circle, and fills nothing.
+        if readItself { return [[.error("#CIRC!")]] }
+        // With a function Lean Sheets doesn't have in it, it's worked out as any other formula is (and shows #NAME?).
+        if grid.count == 1, grid[0] == [.error(unsupportedError)] { return [] }
+        return grid.map { row in
+            row.map { v in v == .empty ? .number(0) : (v == .error(unsupportedError) ? .error("#NAME?") : v) }
+        }
+    }
+
+    /// What every spilling formula on a sheet fills. A formula may fill only empty cells that no formula above
+    /// it has taken; otherwise it's blocked.
+    private func spillMap(_ s: Int) -> SpillMap {
+        if let known = spillMaps[s] { return known }
+        // Asked for from inside its own making (a spilling formula that reads cells another fills): as far as it has got.
+        if let partial = spillsInProgress[s] { return partial }
+        if let provisional = provisionalSpills[s] { return provisional }
+        let cells = anchors(sheet: s)
+        guard !cells.isEmpty else {
+            spillMaps[s] = SpillMap()
+            return SpillMap()
+        }
+        // Started while some other formula is half worked out, the spilling formulas can't read that one, and
+        // would look as if they read themselves. Such a map is used for now and never kept (see `settleSpills`).
+        let nested = !inProgress.isEmpty || !spillsInProgress.isEmpty
+        let wasDeep = tooDeep != nil
+
+        func place(_ a: CellAddress, _ grid: [[CellValue]], in map: inout SpillMap) {
+            let rows = grid.count, cols = grid.first?.count ?? 0
+            guard rows > 0, cols > 0 else { return }
+            map.grids[a] = grid
+            if rows == 1, cols == 1 { return }
+            var free = a.row + rows <= 1_048_576 && a.col + cols <= 16_384
+            if free {
+                scan: for r in 0..<rows {
+                    for c in 0..<cols where r > 0 || c > 0 {
+                        let at = CellAddress(row: a.row + r, col: a.col + c)
+                        if !sheets[s].input(at).isEmpty || map.cover[at] != nil { free = false; break scan }
+                    }
+                }
+            }
+            guard free else {
+                map.blocked.insert(a)
+                map.grids[a] = nil
+                return
+            }
+            for r in 0..<rows {
+                for c in 0..<cols where r > 0 || c > 0 { map.cover[CellAddress(row: a.row + r, col: a.col + c)] = a }
+            }
+        }
+        func forget() {
+            // What other formulas worked out along the way may have read a half-made map.
+            for sheet in sheets.indices { memo[sheet]?.removeAll(keepingCapacity: true) }
+            arrayResults.removeAll()
+        }
+
+        // First each formula in turn, reading what the ones before it fill.
+        spillsInProgress[s] = SpillMap()
+        for a in cells {
+            let grid = spillGrid(sheet: s, a, expression(String(sheets[s].input(a).dropFirst())))
+            place(a, grid, in: &spillsInProgress[s]!)
+        }
+        var map = spillsInProgress[s]!
+        forget()
+        // Then again, each reading what the first pass says all the others fill. One formula alone has
+        // nothing of another's to read.
+        if cells.count > 1 {
+            var second = SpillMap()
+            for a in cells { place(a, spillGrid(sheet: s, a, expression(String(sheets[s].input(a).dropFirst()))), in: &second) }
+            map = second
+            forget()
+        }
+        spillsInProgress[s] = nil
+        if nested {
+            provisionalSpills[s] = map
+        } else {
+            provisionalSpills.removeAll()
+            // A pass that ran out of depth is thrown away by the driver, and this with it.
+            if tooDeep == nil || wasDeep { spillMaps[s] = map }
+        }
+        return map
+    }
+
+    /// Works out what the spilling formulas fill before any other formula is, while nothing is half done.
+    /// A formula that reads an empty cell or a whole column needs to know, and asking from inside its own
+    /// working out would be too late: the spilling formulas couldn't read it back.
+    private func settleSpills() {
+        guard inProgress.isEmpty, spillsInProgress.isEmpty else { return }
+        for s in sheets.indices where spillMaps[s] == nil { _ = spillMap(s) }
+    }
+
+    /// What a cell with nothing typed in it shows because a formula's result reaches it, if one does.
+    public func spilledValue(sheet s: Int, _ a: CellAddress) -> CellValue? {
+        guard s >= 0, s < sheets.count, !anchors(sheet: s).isEmpty else { return nil }
+        let map = spillMap(s)
+        guard let anchor = map.cover[a], let grid = map.grids[anchor] else { return nil }
+        if inProgress.contains(Key(sheet: s, cell: anchor)) {
+            readItself = true
+            return nil
+        }
+        return Evaluator.element(grid, a.row - anchor.row, a.col - anchor.col)
+    }
+
+    /// The cell of the formula whose result fills this one, if one does.
+    public func spillAnchor(sheet s: Int, _ a: CellAddress) -> CellAddress? {
+        guard s >= 0, s < sheets.count, sheets[s].input(a).isEmpty, !anchors(sheet: s).isEmpty else { return nil }
+        return spillMap(s).cover[a]
+    }
+
+    /// The range a spilling formula fills, its own cell included: nil for any other cell, and for one that's blocked.
+    public func spillRange(sheet s: Int, _ a: CellAddress) -> CellRange? {
+        guard s >= 0, s < sheets.count, isAnchor(sheet: s, a), let grid = spillMap(s).grids[a] else { return nil }
+        return CellRange(a, CellAddress(row: a.row + grid.count - 1, col: a.col + (grid.first?.count ?? 1) - 1))
+    }
+
+    /// Takes up the file's own spilling formulas as formulas that spill here too, so they go on growing and
+    /// shrinking with the data. A file has such a formula as an array formula with a mark on it, its range and
+    /// a value in each cell of the range. One is taken up if Lean Sheets works it out to the same shape and
+    /// would write its cells the way the file has them, leaving aside what each one's value is. The file's own
+    /// XML for those cells is kept, and written back for each cell that still shows what the file has, so a
+    /// file nobody edits comes back byte for byte. Any other such formula stays fixed to its range.
+    func adoptSpills() {
+        guard let package else { return }
+        let mark = XLSXWriter.dynamicMark(in: package)
+        guard mark.hasPart, let number = mark.index else { return }
+        defer { spillMark = nil; usedSpillMark = false; invalidate() }
+        for s in sheets.indices {
+            let before = sheets[s]
+            guard let state = before.xlsx else { continue }
+            let cells = state.cells
+            let found = cells.filter { a, cell in
+                cell.array && cell.fromFile && cell.originalInput == before.input(a)
+                    && cell.attrs.contains { $0.name == "cm" && $0.value == String(number) }
+                    && cell.originalInput.hasPrefix("=") && Evaluator.spills(expression(String(cell.originalInput.dropFirst())))
+                    && (cell.arrayExtent.map { ($0.row + 1) * ($0.col + 1) <= Evaluator.maxSpillCells } ?? false)
+            }.keys.sorted()
+            guard !found.isEmpty else { continue }
+
+            func range(_ a: CellAddress) -> CellRange {
+                let e = cells[a]?.arrayExtent ?? CellAddress(row: 0, col: 0)
+                return CellRange(a, CellAddress(row: a.row + e.row, col: a.col + e.col))
+            }
+            func all(_ a: CellAddress) -> [CellAddress] {
+                let r = range(a)
+                return r.rows.flatMap { row in r.cols.map { CellAddress(row: row, col: $0) } }
+            }
+            // A cell as the file has it.
+            func inFile(_ at: CellAddress) -> String? {
+                guard let c = cells[at], c.fromFile else { return nil }
+                let attrs = c.attrs.map { " \($0.name)=\"\(XMLScanner.escape($0.value, attribute: true))\"" }.joined()
+                return c.inner.isEmpty ? "<\(state.ns)c r=\"\(at)\"\(attrs)/>" : "<\(state.ns)c r=\"\(at)\"\(attrs)>\(c.inner)</\(state.ns)c>"
+            }
+            // Its XML without the value and the kind of value, which change as the data does.
+            func frame(_ xml: String?) -> String? {
+                xml?.replacingOccurrences(of: "<\(state.ns)v>[^<]*</\(state.ns)v>", with: "", options: .regularExpression)
+                    .replacingOccurrences(of: " t=\"(str|b|e|n)\"", with: "", options: .regularExpression)
+            }
+
+            // Every candidate at once: its formula becomes an ordinary one in its own cell, and the cells it fills hold nothing.
+            var sheet = before
+            for a in found {
+                for at in all(a) where at != a {
+                    sheet.set("", at: at)
+                    sheet.xlsx?.cells[at] = cells[at]?.style == nil ? nil : XLSXCell.arriving(over: cells[at], input: "", value: .empty)
+                }
+                sheet.xlsx?.cells[a] = XLSXCell.arriving(over: cells[a], input: cells[a]!.originalInput, value: cells[a]!.originalValue)
+                sheet.xlsx?.fileArrays[a] = nil
+            }
+            sheets[s] = sheet
+            spillMark = number
+            var styles = XLSXWriter.StyleAdder(package: package)
+            let kept = found.filter { a in
+                spillReference(sheet: s, a) == range(a) && all(a).allSatisfy { at in
+                    frame(XLSXWriter.cellXML(book: self, index: s, at, input: sheets[s].input(at), meta: sheets[s].xlsx?.cells[at],
+                                             ns: state.ns, styles: &styles)) == frame(inFile(at))
+                }
+            }
+            guard styles.added.isEmpty, styles.addedFonts.isEmpty else { sheets[s] = before; continue }
+            // The ones that don't come out the same go back to being what the file has.
+            if kept.count < found.count {
+                let dropped = Set(found).subtracting(kept)
+                for a in dropped {
+                    for at in all(a) {
+                        sheet.set(before.input(at), at: at)
+                        sheet.xlsx?.cells[at] = cells[at]
+                    }
+                    sheet.xlsx?.fileArrays[a] = state.fileArrays[a]
+                }
+            }
+            for a in kept {
+                for at in all(a) {
+                    guard let xml = inFile(at), let cell = cells[at] else { continue }
+                    sheet.xlsx?.spillOriginals[at] = SpillOriginal(xml: xml, value: cell.originalValue, input: at == a ? cell.originalInput : "",
+                                                                   style: cell.style, range: at == a ? range(a) : nil)
+                }
+            }
+            sheets[s] = sheet
+        }
+    }
+
+    /// For a formula that spills, the range to save it with: what it fills, or its own cell when it's blocked
+    /// or its result is one cell. nil for every other cell.
+    func spillReference(sheet s: Int, _ a: CellAddress) -> CellRange? {
+        guard s >= 0, s < sheets.count, isAnchor(sheet: s, a) else { return nil }
+        let map = spillMap(s)
+        if map.blocked.contains(a) { return CellRange(a, a) }
+        guard let grid = map.grids[a] else { return nil }  // one with a function Lean Sheets doesn't have
+        return CellRange(a, CellAddress(row: a.row + grid.count - 1, col: a.col + (grid.first?.count ?? 1) - 1))
+    }
+
+    /// Every cell on a sheet that a formula's result fills, the formulas' own cells left out.
+    public func spilledCells(sheet s: Int) -> [CellAddress] {
+        guard s >= 0, s < sheets.count, !anchors(sheet: s).isEmpty else { return [] }
+        return spillMap(s).cover.keys.sorted()
+    }
+
     /// Evaluates `key`, first evaluating (deepest first) the cells its chain reached at the depth limit.
     private func drive(_ key: Key) -> CellValue {
+        settleSpills()
         driving = true
         stackStart = stackHere()
         stackLimit = UInt(Thread.isMainThread ? Self.maxStack.main : Self.maxStack.background)
@@ -859,15 +1206,15 @@ public final class Workbook: FormulaHost {
     /// What the grid shows for a cell.
     public func display(sheet s: Int, _ a: CellAddress) -> CellDisplay {
         let input = sheets[s].input(a)
-        if input.isEmpty { return CellDisplay(text: "", kind: .empty) }
-        let v = value(sheet: s, a)
+        // A cell with nothing typed in it shows a value only where a formula's result reaches it.
+        guard let v = input.isEmpty ? spilledValue(sheet: s, a) : value(sheet: s, a) else { return CellDisplay(text: "", kind: .empty) }
         switch v {
         case .empty: return CellDisplay(text: "", kind: .empty)
         case .text(let t): return CellDisplay(text: t, kind: .text)
         case .bool(let b): return CellDisplay(text: b ? "TRUE" : "FALSE", kind: .bool)
         case .error(let e): return CellDisplay(text: e, kind: .error)
         case .number(let n):
-            if !rich && !input.hasPrefix("=") { return CellDisplay(text: CellInput.readable(input), kind: .number) }
+            if !rich && !input.hasPrefix("=") && !input.isEmpty { return CellDisplay(text: CellInput.readable(input), kind: .number) }
             if let code = formatCode(sheet: s, a) {
                 if code == "@" { return CellDisplay(text: input, kind: .text) }
                 return CellDisplay(text: NumberFormat.format(n, code: code, date1904: date1904), kind: .number)
@@ -883,12 +1230,22 @@ public final class Workbook: FormulaHost {
         memo.removeAll(keepingCapacity: true)
         arrayResults.removeAll()
         usedSizes.removeAll()
+        spillMaps.removeAll()
+        spillAnchors.removeAll()
+        spillAnchorSets.removeAll()
+        provisionalSpills.removeAll()
     }
 
     /// Rows and columns up to the last filled cell (cached until the next edit).
     public func usedSize(sheet s: Int) -> (rows: Int, cols: Int) {
         if let size = usedSizes[s] { return size }
-        let size = sheets[s].usedSize
+        var size = sheets[s].usedSize
+        // What formulas fill counts as used too, once it's known: while it's being worked out, only what's typed does.
+        guard spillsInProgress[s] == nil else { return size }
+        if !anchors(sheet: s).isEmpty {
+            for at in spillMap(s).cover.keys { size = (Swift.max(size.rows, at.row + 1), Swift.max(size.cols, at.col + 1)) }
+            guard spillMaps[s] != nil else { return size }
+        }
         usedSizes[s] = size
         return size
     }
@@ -1177,7 +1534,12 @@ public final class Workbook: FormulaHost {
                 }
             }
         }
-        return out
+        // And the cells a formula's result fills, which hold nothing themselves.
+        for a in spilledCells(sheet: s)
+        where display(sheet: s, a).text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil {
+            out.append(a)
+        }
+        return out.sorted()
     }
 
     /// Replaces `query` with `replacement` in every non-formula cell of a sheet. Returns how many cells changed.

@@ -13,7 +13,7 @@ keep hundreds of megabytes of office software around for that.
   below).
 - **Edits** like a spreadsheet: type to replace a cell, double-click or press F2 to edit one, Return and Tab to move,
   arrow keys, shift-click and drag to select, and Cut, Copy and Paste with other apps (tab-separated).
-- **Calculates** formulas as you type: `=SUM(B2:B40)`, `=VLOOKUP(...)`, `=IF(...)`, `=SUMIFS(...)` and about 160
+- **Calculates** formulas as you type: `=SUM(B2:B40)`, `=VLOOKUP(...)`, `=IF(...)`, `=SUMIFS(...)` and about 165
   more (see below). The bottom bar shows the sum, average, minimum and maximum of whatever is selected.
 - **Rows and columns:** insert or delete rows and columns, with formulas updating to match. Sort by any column (a
   title row stays on top), fill down (⌘D) and right (⌘R), and drag a column edge to resize it (double-click the edge
@@ -76,17 +76,35 @@ and other sheets with `Sheet2!B3` or `'My Sheet'!B3`.
 | Text        | LEN, LEFT, RIGHT, MID, UPPER, LOWER, PROPER, TRIM, CLEAN, CONCAT, CONCATENATE, TEXTJOIN, SUBSTITUTE, REPLACE, FIND, SEARCH, TEXTBEFORE, TEXTAFTER, REPT, EXACT, VALUE, NUMBERVALUE, TEXT, FIXED, CHAR, CODE, T, N |
 | Dates       | TODAY, NOW, DATE, TIME, DATEVALUE, YEAR, MONTH, DAY, WEEKDAY, WEEKNUM, ISOWEEKNUM, HOUR, MINUTE, SECOND, DAYS, DAYS360, YEARFRAC, DATEDIF, EDATE, EOMONTH, NETWORKDAYS, WORKDAY |
 | Money       | PMT, FV, PV, NPER, RATE, NPV, IRR |
+| Lists       | UNIQUE, FILTER, SORT, TRANSPOSE, SEQUENCE, TEXTSPLIT |
 | Information | ISBLANK, ISNUMBER, ISTEXT, ISNONTEXT, ISLOGICAL, ISERROR, ISNA, ISEVEN, ISODD, NA |
 
 A formula from an .xlsx that uses a function not on this list shows the result Excel last saved, and Excel
 recalculates it when the file is next opened there.
 
-Array formulas from an .xlsx (`{=SUM(A1:A3*B1:B3)}`, and ones that spill) are worked out too when Lean Sheets gets
-the result the file has. One it would work out differently keeps the file's result, and so do all of them in a
-workbook with so many that working them out would hold up opening it. A copy of an array formula (Copy and Paste,
-Fill Down, Cut and Paste) is an array formula too.
+### Formulas that fill several cells
 
-An array formula that fills several cells is changed whole or not at all, as in Excel. You can clear, cut, paste
+A formula made with one of the Lists functions fills the cells below and beside it with its result:
+`=UNIQUE(A2:A40)` typed in one cell lists each different value down the column. The cells it fills hold nothing
+themselves, so the list grows and shrinks as the data changes. If something is in the way, the formula shows
+`#SPILL!` until it's cleared. Inside another function the result is just that function's argument, as in
+`=SUM(UNIQUE(A2:A40))`.
+
+It's saved the way Excel marks such a formula (taken from how the XlsxWriter library writes one; it hasn't been
+opened in Excel yet), and it's still one when the file is opened here again. An empty cell in a result shows 0.
+Copied together with its formula, a result is pasted as the formula alone, which fills its own cells where it
+lands. A reference to a whole result (`D1#`) isn't understood: name the range (`D1:D9`).
+
+Array formulas from an .xlsx (`{=SUM(A1:A3*B1:B3)}`, and ones that spill) are worked out too when Lean Sheets
+gets the result the file has. One it would work out differently keeps the file's result, and so do all of them in
+a workbook with so many that working them out would hold up opening it. A copy of an array formula (Copy and
+Paste, Fill Down, Cut and Paste) is an array formula too.
+
+A formula that spills in a file from Excel becomes one that grows and shrinks here only if Lean Sheets would
+write it back exactly as the file has it, so that a file nobody edits still comes back unchanged. Any other
+keeps the range the file gave it, like the array formulas below.
+
+An array formula that fills a fixed range is changed whole or not at all, as in Excel. You can clear, cut, paste
 over or delete all of its cells, and edit the formula in its first cell. Typing in one of the other cells,
 clearing or pasting over some of them, inserting or deleting rows or columns through the range and sorting its
 rows apart are refused, with a message that says which cells the formula fills.
@@ -130,13 +148,14 @@ replaced. Sheets can't be added, renamed or removed through it.
 
 - Colours and borders aren't shown or edited, though they're kept in the file. Merged cells show as separate
   cells, and charts and images are kept but not shown.
-- Array formulas can't be typed in. Lean Sheets works a copy of one out itself, even where the original keeps
+- Old-style array formulas (the ones Excel shows in braces) can't be typed in. Lean Sheets works a copy of one out itself, even where the original keeps
   the file's result, so a copy can show something else than Excel will (#NAME? for a function Lean Sheets doesn't
   have) until Excel opens the file and recalculates it. Pasted into a CSV, a copy is an ordinary formula.
-- Where an array formula fills several cells, the cells after the first show their result in the formula bar, not
-  the formula. A formula that spills (FILTER, SORT) is treated the same way as one entered over a fixed range:
-  Lean Sheets doesn't grow or shrink the range, and it refuses typing in it where Excel would show #SPILL!.
-- An array formula Lean Sheets can't work out (one with FILTER or SORT, say) that's cut and pasted into another
+- Where a formula fills several cells, the cells after the first show their result in the formula bar, not the
+  formula. A formula that spills in a file from Excel, where Lean Sheets wouldn't write it back the same way,
+  keeps the range the file gave it: it isn't grown or shrunk, and typing in that range is refused where Excel
+  would show #SPILL!.
+- An array formula Lean Sheets can't work out (one with SORTBY or LET, say) that's cut and pasted into another
   workbook shows #NAME? there until Excel opens the file. Within one workbook it keeps the results it showed.
 - Sheets can't be added, renamed or removed.
 - Inserting or deleting rows and columns updates formulas, merged cells, selections and conditional formatting

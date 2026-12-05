@@ -41,7 +41,8 @@ indirect enum Expr {
 let futureFunctions: Set<String> = ["CONCAT", "TEXTJOIN", "IFNA", "XLOOKUP", "IFS", "MAXIFS", "MINIFS", "SWITCH",
                                     "XOR", "DAYS", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P", "UNIQUE", "SORT", "FILTER",
                                     "RANK.EQ", "PERCENTILE.INC", "QUARTILE.INC", "MODE.SNGL",
-                                    "XMATCH", "TEXTBEFORE", "TEXTAFTER", "ISOWEEKNUM", "NUMBERVALUE"]
+                                    "XMATCH", "TEXTBEFORE", "TEXTAFTER", "ISOWEEKNUM", "NUMBERVALUE", "SEQUENCE", "TEXTSPLIT",
+                                    "SORTBY", "LET"]
 /// Of those, the ones Excel stores as "_xlfn._xlws.".
 let worksheetFutureFunctions: Set<String> = ["SORT", "FILTER"]
 

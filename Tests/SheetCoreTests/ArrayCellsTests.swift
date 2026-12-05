@@ -322,9 +322,9 @@ final class ArrayCellsTests: XCTestCase {
     // MARK: A cut that can't be moved
 
     func testACutPastedLaterKeepsTheResultsItShowed() throws {
-        // FILTER isn't worked out here, so the range shows the file's 4 and 6. Cut, then pasted after another
+        // SORTBY isn't worked out here, so the range shows the file's 4 and 6. Cut, then pasted after another
         // change, it can't be moved, but its formula still reads the same cells: it still shows them.
-        let spill = "<row r=\"5\"><c r=\"C5\" cm=\"1\"><f t=\"array\" ref=\"C5:C6\">_xlfn._xlws.FILTER(A1:A3,B1:B3&gt;3)</f><v>4</v></c></row>"
+        let spill = "<row r=\"5\"><c r=\"C5\" cm=\"1\"><f t=\"array\" ref=\"C5:C6\">_xlfn.SORTBY(A1:A3,B1:B3&gt;3)</f><v>4</v></c></row>"
             + "<row r=\"6\"><c r=\"C6\"><v>6</v></c></row>"
         let kept = Workbook.ArrayCopy(row: 0, col: 0, rows: 1, cols: 0, spill: 1, results: [[.number(4)], [.number(6)]])
         func pasteCut(into other: Workbook?) throws -> Workbook {
@@ -340,7 +340,7 @@ final class ArrayCellsTests: XCTestCase {
         }
         let same = try pasteCut(into: nil)
         XCTAssertEqual(values(same, "F8:F9"), numbers(4, 6))
-        XCTAssertTrue(try sheet2(same).contains("<c r=\"F8\" cm=\"1\"><f t=\"array\" ref=\"F8:F9\">_xlfn._xlws.FILTER(A1:A3,B1:B3&gt;3)</f><v>4</v></c>"))
+        XCTAssertTrue(try sheet2(same).contains("<c r=\"F8\" cm=\"1\"><f t=\"array\" ref=\"F8:F9\">_xlfn.SORTBY(A1:A3,B1:B3&gt;3)</f><v>4</v></c>"))
         XCTAssertEqual(values(try reopened(same), "F8:F9"), numbers(4, 6))
 
         // In another workbook the formula reads that workbook's cells. The 4 and 6 were worked out from the
@@ -350,7 +350,7 @@ final class ArrayCellsTests: XCTestCase {
         XCTAssertEqual(kept.onAnotherSheet, Workbook.ArrayCopy(row: 0, col: 0, rows: 1, cols: 0, spill: 1))
         let other = try pasteCut(into: try book(""))
         XCTAssertEqual(values(other, "F8:F9"), [.error("#NAME?"), .error("#NAME?")])
-        XCTAssertTrue(try sheet2(other).contains("<c r=\"F8\"><f t=\"array\" ref=\"F8:F9\">_xlfn._xlws.FILTER(A1:A3,B1:B3&gt;3)</f></c>"))
+        XCTAssertTrue(try sheet2(other).contains("<c r=\"F8\"><f t=\"array\" ref=\"F8:F9\">_xlfn.SORTBY(A1:A3,B1:B3&gt;3)</f></c>"))
 
         // A copy is another formula, so it's worked out too, and takes no results with it.
         let w = try book(spill)

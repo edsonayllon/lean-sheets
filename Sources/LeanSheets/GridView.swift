@@ -298,7 +298,8 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
             let rowFont = headerRow && r == 0 ? bold : font
             for c in firstCol...lastCol {
                 let a = CellAddress(row: r, col: c)
-                if workbook.input(sheet: sheet, a).isEmpty { continue }
+                // Nothing typed and nothing a formula fills it with: nothing to draw.
+                if workbook.input(sheet: sheet, a).isEmpty && workbook.spilledValue(sheet: sheet, a) == nil { continue }
                 if !sticky && editor != nil && a == active { continue }
                 let d = workbook.display(sheet: sheet, a)
                 guard !d.text.isEmpty else { continue }
@@ -337,7 +338,9 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
                     if size.width + pad * 2 > w {
                         var k = c + 1
                         while cellRect.width < size.width + pad * 2 && cellRect.maxX < rightEdge + 400 &&
-                            workbook.input(sheet: sheet, CellAddress(row: r, col: k)).isEmpty && !(editor != nil && CellAddress(row: r, col: k) == active) {
+                            workbook.input(sheet: sheet, CellAddress(row: r, col: k)).isEmpty
+                            && workbook.spilledValue(sheet: sheet, CellAddress(row: r, col: k)) == nil
+                            && !(editor != nil && CellAddress(row: r, col: k) == active) {
                             cellRect.size.width += columns.width(k)
                             k += 1
                         }

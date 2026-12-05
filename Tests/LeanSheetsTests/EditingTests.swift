@@ -184,3 +184,38 @@ final class ExternalChangeTests: XCTestCase {
         XCTAssertEqual(s.value("A1"), .number(2))
     }
 }
+
+/// A formula whose result fills several cells, typed, copied and typed over in the app.
+final class SpillInTheAppTests: XCTestCase {
+    func numbers(_ n: Double...) -> [CellValue] { n.map(CellValue.number) }
+
+    func testATypedFormulaFillsTheCellsBelowItAndACopyFillsItsOwn() throws {
+        let s = try Session()
+        XCTAssertTrue(s.type("=SORT(A1:A3,1,-1)", in: "J1"))
+        XCTAssertEqual(s.values("J1:J4"), numbers(6, 4, 2) + [.empty])
+        XCTAssertEqual(s.input("J2"), "")  // only the formula's own cell holds anything
+        XCTAssertEqual(s.grid.workbook.display(sheet: 0, CellAddress("J3")!).text, "2")
+
+        // Copied with its formula and pasted, the copy fills its own cells: it isn't blocked by pasted values.
+        s.copy("J1:J3")
+        XCTAssertEqual(s.copied?.cells, [["=SORT(A1:A3,1,-1)"], [""], [""]])
+        s.paste(at: "L1")
+        XCTAssertEqual(s.input("L1"), "=SORT(C1:C3,1,-1)")  // a copy reads the cells beside it, as any formula does
+        s.undo()
+        // The cells it fills, copied without it, are pasted as what they show.
+        s.copy("J2:J3")
+        s.paste(at: "L5")
+        XCTAssertEqual(s.values("L5:L6"), numbers(4, 2))
+        XCTAssertEqual(s.input("L5"), "4")
+        s.undo()
+
+        // Typing in a cell it fills leaves the typing there and blocks the formula, and undo unblocks it.
+        XCTAssertTrue(s.type("9", in: "J2"))
+        XCTAssertEqual(s.values("J1:J3"), [.error("#SPILL!"), .number(9), .empty])
+        s.undo()
+        XCTAssertEqual(s.values("J1:J3"), numbers(6, 4, 2))
+        // And it follows the data.
+        XCTAssertTrue(s.type("10", in: "A2"))
+        XCTAssertEqual(s.values("J1:J3"), numbers(10, 6, 2))
+    }
+}

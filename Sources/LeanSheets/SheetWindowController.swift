@@ -391,7 +391,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             for r in s.rows {
                 for c in s.cols {
                     let a = CellAddress(row: r, col: c)
-                    if workbook.input(sheet: sheetIndex, a).isEmpty { continue }
+                    if workbook.input(sheet: sheetIndex, a).isEmpty && workbook.spilledValue(sheet: sheetIndex, a) == nil { continue }
                     filled += 1
                     if case .number(let n) = workbook.value(sheet: sheetIndex, a) {
                         sum += n; count += 1; lo = min(lo, n); hi = max(hi, n)

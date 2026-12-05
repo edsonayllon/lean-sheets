@@ -489,7 +489,7 @@ public enum SheetTools {
             end = min(b, used.rows)
         } else {
             // The data at the top: down to the first row with nothing in it.
-            let empty = (first..<used.rows).first { row in (0..<used.cols).allSatisfy { book.input(sheet: sheet, CellAddress(row: row, col: $0)).isEmpty } }
+            let empty = (first..<used.rows).first { row in (0..<used.cols).allSatisfy { book.display(sheet: sheet, CellAddress(row: row, col: $0)).text.isEmpty } }
             end = empty ?? used.rows
         }
         guard end - first >= 2 else { throw Failure("Nothing was changed. There are fewer than two rows of \(name) to sort.") }
@@ -576,6 +576,15 @@ public enum SheetTools {
             }
         }
         let before = changes.keys.sorted().map { ($0, book.display(sheet: sheet, $0).text) }
+        // And what the cells that formulas fill show: a result that grows or shrinks moves those.
+        func filled() -> [Int: [CellAddress: String]] {
+            var all: [Int: [CellAddress: String]] = [:]
+            for s in book.sheets.indices {
+                for a in book.spilledCells(sheet: s).prefix(maxWatchedFormulas) { all[s, default: [:]][a] = book.display(sheet: s, a).text }
+            }
+            return all
+        }
+        let filledBefore = filled()
 
         if let stopped = book.setInputs(sheet: sheet, changes) {
             throw Failure("Nothing was changed. \(stopped.description) is filled by one array formula, which is changed whole or not at all: write to all of its cells, or to its first cell only.")
@@ -592,12 +601,20 @@ public enum SheetTools {
         lines.append("Changed \(changes.count) cell\(changes.count == 1 ? "" : "s")\(changed.isEmpty ? "; they show what they did before." : ":")")
         lines += changed.prefix(maxListed)
         if changed.count > maxListed { lines.append("… and \(changed.count - maxListed) more") }
-        let moved = watched.compactMap { w -> String? in
+        var moved = watched.compactMap { w -> String? in
             let new = book.display(sheet: w.sheet, w.cell).text
             return new == w.before ? nil : "\(book.sheets[w.sheet].name)!\(w.cell)\t\(flat(w.before)) → \(flat(new))"
         }
+        let filledAfter = filled()
+        for s in book.sheets.indices {
+            let cells = Set(filledBefore[s, default: [:]].keys).union(filledAfter[s, default: [:]].keys)
+            for a in cells.sorted() where !(s == sheet && changes[a] != nil) {
+                let old = filledBefore[s]?[a] ?? "", new = filledAfter[s]?[a] ?? ""
+                if old != new { moved.append("\(book.sheets[s].name)!\(a)\t\(flat(old.isEmpty ? "(empty)" : old)) → \(flat(new.isEmpty ? "(empty)" : new))") }
+            }
+        }
         if !moved.isEmpty {
-            lines.append("Recalculated \(moved.count) formula\(moved.count == 1 ? "" : "s"):")
+            lines.append("Recalculated \(moved.count) cell\(moved.count == 1 ? "" : "s"):")
             lines += moved.prefix(maxListed)
             if moved.count > maxListed { lines.append("… and \(moved.count - maxListed) more") }
         }

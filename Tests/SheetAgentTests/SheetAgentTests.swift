@@ -111,7 +111,7 @@ final class SheetAgentTests: XCTestCase {
         Saved Orders.xlsx.
         Changed 1 cell:
         Orders!A2\t6 → 8
-        Recalculated 3 formulas:
+        Recalculated 3 cells:
         Orders!C2\t288 → 384
         Orders!C4\t308 → 404
         Summary!B1\t308 → 404
@@ -229,6 +229,43 @@ final class SheetAgentTests: XCTestCase {
         XCTAssertEqual(failure("delete", ["path": .string(path), "row": 1, "column": "A"]), which)
         XCTAssertEqual(failure("delete", ["path": .string(path), "row": 40]), "Nothing was changed. ledger has 6 rows, so there is no row 40 to delete.")
         XCTAssertEqual(failure("insert", ["path": .string(path), "row": 1, "count": 0]), "`count` is how many, from 1 to 10000.")
+    }
+
+    // MARK: Formulas that spill
+
+    /// Each tool call opens the file, does one thing and closes it, so a formula that spills has to still be
+    /// one when the file is opened again. The same three calls, on a CSV and on a workbook.
+    func testAFormulaThatSpillsGrowsBetweenCalls() throws {
+        let book = Workbook(sheets: [Sheet(name: "List")], format: .xlsx)
+        book.setInputs(sheet: 0, [CellAddress("A1")!: "tea", CellAddress("A2")!: "milk", CellAddress("A3")!: "tea"])
+        let xlsx = folder.appendingPathComponent("list.xlsx")
+        try book.xlsxData().write(to: xlsx)
+        for path in [try file("list.csv", "tea\nmilk\ntea\n"), xlsx.path] {
+            let name = URL(fileURLWithPath: path).lastPathComponent
+            let sheet = name == "list.csv" ? "list" : "List"
+            XCTAssertEqual(try call("write_cells", ["path": .string(path), "cells": ["C1": "=UNIQUE(A1:A9)"]]), """
+            Saved \(name).
+            Changed 1 cell:
+            \(sheet)!C1\t(empty) → tea  (=UNIQUE(A1:A9))
+            Recalculated 2 cells:
+            \(sheet)!C2\t(empty) → milk
+            \(sheet)!C3\t(empty) → 0
+            """, name)
+            let added = try call("write_cells", ["path": .string(path), "cells": ["A4": "sugar"]])
+            XCTAssertTrue(added.hasSuffix("\(sheet)!C3\t0 → sugar\n\(sheet)!C4\t(empty) → 0"), added)
+            XCTAssertEqual(try call("read_range", ["path": .string(path), "range": "C1:C5"]), """
+            \(sheet)!C1:C4
+            \tC
+            1\ttea
+            2\tmilk
+            3\tsugar
+            4\t0
+
+            Formulas:
+            C1\t=UNIQUE(A1:A9)
+            """, name)
+            XCTAssertTrue(try call("find", ["path": .string(path), "query": "sugar"]).hasSuffix("\(sheet)!C3\tsugar\n\(sheet)!A4\tsugar"), name)  // row 3 before row 4
+        }
     }
 
     // MARK: Formats that are read by converting
