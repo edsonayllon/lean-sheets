@@ -1,6 +1,6 @@
 # Lean Sheets
 
-A small, fast Mac app for opening and editing CSV and Excel files. The whole app is about 2 MB, with a server for AI agents inside it. It saves your file
+A small, fast Mac app for opening and editing CSV and Excel files. The whole app is under 3 MB, with a server for AI agents inside it and an assistant you can ask in the window. It saves your file
 in the format it came in, and it leaves everything it didn't edit exactly as it was.
 
 It's made for people who only open a spreadsheet app to look at or fix a CSV or an .xlsx, and would rather not
@@ -109,6 +109,30 @@ over or delete all of its cells, and edit the formula in its first cell. Typing 
 clearing or pasting over some of them, inserting or deleting rows or columns through the range and sorting its
 rows apart are refused, with a message that says which cells the formula fills.
 
+## The assistant
+
+View › Show Assistant (⇧⌘A), or the sparkle in the toolbar, opens a panel beside the sheet. Ask about the
+spreadsheet or say what to change: "Harbor Cafe's first order was 8 bags, not 6. Fix it and tell me what changed."
+The panel shows your question, each thing the assistant did to the sheet (`read_range A1:F19`, `write_cells D2 = 8`)
+and its answer, and the cells that now show something else stay lit in the sheet.
+
+- **It works on the open spreadsheet**, with the same seven tools an agent gets below, so only the cells it writes
+  change. Nothing is saved: its changes wait for you to save, like your own.
+- **One Undo takes back everything one answer changed.** If you type in the sheet while it's working, your edit
+  keeps its own place in the undo list.
+- **Nothing leaves your Mac until you agree, once.** Then a question sends your words and the cells the assistant
+  reads to answer it to Lean Sheets' server, and on to Claude, the model from Anthropic that writes the answer.
+  The server keeps a count of your questions and nothing else: no question, cell or answer is stored or logged.
+  Without the assistant the app makes no network connection at all.
+- **It comes with the copy from the Mac App Store**, with some free questions; more are sold there in packs, which
+  don't expire. There's no account: questions are counted against the App Store's record of your download. A
+  question that fails before the assistant has done anything isn't counted, and one that's stopped partway (a lost
+  connection, or none left) is kept and carried on when you try again without being counted twice.
+- A copy you build yourself, or download from here, has the panel but can't ask: it has no App Store record. Use
+  your own AI through the MCP server instead.
+
+The server is in the website's repository (`lean-sheets-website/functions`), which documents what the app sends.
+
 ## For AI agents
 
 An agent pointed at a spreadsheet in a browser works by screenshot: find the cell, click, type, look again.
@@ -129,7 +153,8 @@ promise as yours: only the cells it wrote change.
 Every tool that changes a file takes `dry_run`, which shows the result without saving. `.ods` and `.xls` files
 can be described, read and searched, but not changed: they're read by converting them.
 
-It comes inside the app you download. Tell your agent where it is; for Claude Code:
+It comes inside the app you download here (the Mac App Store's copy can't carry it: a sandboxed tool started by
+another program can't open files by path). Tell your agent where it is; for Claude Code:
 
 ```sh
 claude mcp add lean-sheets -- "/Applications/Lean Sheets.app/Contents/MacOS/lean-sheets-mcp"
@@ -173,14 +198,34 @@ The app follows four principles, **Full, Alive, Abiding and Light**, described i
 ```
 Sources/SheetCore    the CSV, XLSX, ZIP and formula engine (no AppKit; builds and tests on Linux)
 Sources/CZlib        the system zlib, for reading and writing the zip inside an .xlsx
-Sources/LeanSheets   the Mac app (AppKit)
-Sources/SheetAgent   the tools an AI agent gets and the MCP server that offers them (no AppKit; tested on Linux)
+Sources/LeanSheets   the Mac app (AppKit), with the assistant's panel, its purchases and its connection
+Sources/SheetAgent   the tools an AI gets, the MCP server that offers them to an agent, and the assistant's
+                     conversation with its server (no AppKit; tested on Linux)
 Sources/lean-sheets-mcp  that server as a program, over stdin and stdout
 Tests/SheetCoreTests round-trip, formula and format tests, using only synthetic files
-Tests/SheetAgentTests the agent's tools on real files, and the MCP messages around them
-Tests/LeanSheetsTests the app driven as a person drives it: type, cut, paste, undo (Mac only)
+Tests/SheetAgentTests the agent's tools on real files, the MCP messages around them, and the assistant's
+                     conversation against a stand-in server
+Tests/LeanSheetsTests the app driven as a person drives it: type, cut, paste, undo, ask (Mac only)
 scripts/             building the app bundle and drawing its icon
 ```
+
+`./scripts/build-app.sh` builds the app you download. `./scripts/build-app.sh --app-store` builds the Mac App
+Store's copy into `build/app-store/`: sandboxed (`Resources/AppStore.entitlements`) and without the MCP server.
+
+To try the assistant without the App Store, run the server on the Firebase emulators, where a made-up install
+stands in, and point the app at it with consent given on the command line:
+
+```sh
+(cd ../lean-sheets-website && npm --prefix functions run build \
+  && firebase emulators:start --only functions,firestore --project demo-lean-sheets)
+open -a "build/Lean Sheets.app" Orders.xlsx --args \
+  -AssistantAPI http://127.0.0.1:5001/demo-lean-sheets/us-central1/api/api/v1 -AssistantConsent YES \
+  -AssistantAsk "What's the total for Harbor Cafe?"    # optional: asks as soon as the window is up
+```
+
+The emulated server needs a Claude credential of your own to answer (`ANTHROPIC_API_KEY` in the shell that starts
+it); without one every question ends in "Something went wrong on the assistant's side", which still shows the
+app and the server agree on everything up to the model.
 
 Run the tests with `swift test`. On a Mac that runs the app's tests as well as the engine's. They open each
 document in a window that's never shown and give it a pasteboard of its own, so nothing appears on screen and what
