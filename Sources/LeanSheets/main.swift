@@ -13,9 +13,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             if NSDocumentController.shared.documents.isEmpty { NSDocumentController.shared.openDocument(nil) }
         }
+        // For screenshots and demos: `-AssistantAsk "question"` on the command line opens the assistant in the
+        // front window and asks it, once the window is up. Only the command line can set it.
+        if let question = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["AssistantAsk"] as? String, !question.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                let front = NSApp.mainWindow ?? NSApp.orderedWindows.first { $0.windowController is SheetWindowController }
+                (front?.windowController as? SheetWindowController)?.askAssistant(question)
+            }
+        }
     }
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
+
+    /// The system doesn't always say when a file changed while the app was in the background, so each open
+    /// document is checked against its file when the app comes forward.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        for case let document as SheetDocument in NSDocumentController.shared.documents { document.reloadIfChangedOnDisk() }
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { NSDocumentController.shared.openDocument(nil) }
@@ -125,6 +139,8 @@ enum MainMenu {
         view.addItem(withTitle: "Zoom In", action: #selector(SheetWindowController.zoomIn(_:)), keyEquivalent: "+")
         view.addItem(withTitle: "Zoom Out", action: #selector(SheetWindowController.zoomOut(_:)), keyEquivalent: "-")
         view.addItem(withTitle: "Actual Size", action: #selector(SheetWindowController.actualSize(_:)), keyEquivalent: "0")
+        view.addItem(.separator())
+        item(view, "Show Assistant", #selector(SheetWindowController.toggleAssistant(_:)), "a", [.command, .shift])
         view.addItem(.separator())
         item(view, "Show Toolbar", #selector(NSWindow.toggleToolbarShown(_:)), "t", [.command, .option])
         view.addItem(withTitle: "Customize Toolbar…", action: #selector(NSWindow.runToolbarCustomizationPalette(_:)), keyEquivalent: "")

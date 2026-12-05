@@ -431,6 +431,11 @@ enum XLSXWriter {
         var entries = package.entries
         var styles = StyleAdder(package: package)
         var anyFormula = false
+        // What marks a formula as one that spills, in this file (see `dynamicMark`).
+        let mark = dynamicMark(in: package)
+        book.spillMark = mark.index
+        book.usedSpillMark = false
+        defer { book.spillMark = nil }
 
         for (index, sheet) in book.sheets.enumerated() {
             guard let state = sheet.xlsx else { continue }
@@ -443,6 +448,9 @@ enum XLSXWriter {
         if let stylesPath = package.stylesPath, !styles.added.isEmpty || !styles.addedFonts.isEmpty, let data = package.entry(stylesPath) {
             replace(&entries, stylesPath, Data(styles.patch(String(decoding: data, as: UTF8.self)).utf8))
         }
+
+        // The first formula that spills in a file brings the part that says what the mark means.
+        if book.usedSpillMark, !mark.hasPart { addDynamicArrayPart(&entries, package: package) }
 
         // Excel rebuilds its calculation chain; a stale one makes it report the file as damaged.
         removeCalcChain(&entries, package: package)
@@ -468,6 +476,82 @@ enum XLSXWriter {
         }
     }
 
+    // MARK: Formulas that spill
+
+    static let metadataType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml"
+    static let metadataRelation = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata"
+    /// The part Excel writes for a workbook whose only cell metadata is "this formula spills": cm="1" on a
+    /// cell points at the one entry of cellMetadata, which points at the one dynamic-array entry.
+    static let metadataXML = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+        + "<metadata xmlns=\"\(mainNS)\" xmlns:xda=\"http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray\">"
+        + "<metadataTypes count=\"1\"><metadataType name=\"XLDAPR\" minSupportedVersion=\"120000\" copy=\"1\" pasteAll=\"1\" "
+        + "pasteValues=\"1\" merge=\"1\" splitFirst=\"1\" rowColShift=\"1\" clearFormats=\"1\" clearComments=\"1\" assign=\"1\" "
+        + "coerce=\"1\" cellMeta=\"1\"/></metadataTypes><futureMetadata name=\"XLDAPR\" count=\"1\"><bk><extLst>"
+        + "<ext uri=\"{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}\"><xda:dynamicArrayProperties fDynamic=\"1\" fCollapsed=\"0\"/></ext>"
+        + "</extLst></bk></futureMetadata><cellMetadata count=\"1\"><bk><rc t=\"1\" v=\"0\"/></bk></cellMetadata></metadata>"
+
+    static func metadataPath(_ package: XLSXPackage) -> String {
+        let folder = package.workbookPath.split(separator: "/").dropLast().joined(separator: "/")
+        return (folder.isEmpty ? "" : folder + "/") + "metadata.xml"
+    }
+
+    /// The number a cell's cm attribute takes to say its formula spills: the place, counting from 1, of the
+    /// entry in the file's cell metadata that says so. A file without that part gets one on save, where the
+    /// number is 1. A file whose part says other things about cells but not this has no such number, and a
+    /// formula that spills is saved in it as an array formula fixed to its range.
+    static func dynamicMark(in package: XLSXPackage) -> (index: Int?, hasPart: Bool) {
+        guard let data = package.entry(metadataPath(package)) else { return (1, false) }
+        var scanner = XMLScanner([UInt8](data))
+        var types: [String] = []
+        var dynamic = Set<Int>()  // the entries of the dynamic-array list that say "spills"
+        var section = "", future = "", entry = -1
+        while let tag = scanner.nextTag() {
+            let name = String(tag.localName)
+            if ["metadataTypes", "futureMetadata", "cellMetadata", "valueMetadata"].contains(name) {
+                section = tag.isEnd ? "" : name
+                future = tag.attr("name") ?? ""
+                entry = -1
+                continue
+            }
+            guard !tag.isEnd else { continue }
+            switch (section, name) {
+            case ("metadataTypes", "metadataType"): types.append(tag.attr("name") ?? "")
+            case (_, "bk"): entry += 1
+            case ("futureMetadata", "dynamicArrayProperties"):
+                if future == "XLDAPR", tag.attr("fDynamic") == "1" { dynamic.insert(entry) }
+            case ("cellMetadata", "rc"):
+                if let t = tag.attr("t").flatMap({ Int($0) }), let v = tag.attr("v").flatMap({ Int($0) }),
+                   types.indices.contains(t - 1), types[t - 1] == "XLDAPR", dynamic.contains(v) {
+                    return (entry + 1, true)
+                }
+            default: break
+            }
+        }
+        return (nil, true)
+    }
+
+    /// Adds the metadata part, and says so where a package lists its parts and where the workbook lists what it uses.
+    static func addDynamicArrayPart(_ entries: inout [ZipEntry], package: XLSXPackage) {
+        let path = metadataPath(package)
+        entries.append(ZipEntry(name: path, data: Data(metadataXML.utf8)))
+        if let i = entries.firstIndex(where: { $0.name == "[Content_Types].xml" }) {
+            let types = String(decoding: entries[i].data, as: UTF8.self)
+            if let end = types.range(of: "</Types>", options: .backwards) {
+                let override = "<Override PartName=\"/\(path)\" ContentType=\"\(metadataType)\"/>"
+                entries[i].data = Data(types.replacingCharacters(in: end, with: override + "</Types>").utf8)
+            }
+        }
+        if let i = entries.firstIndex(where: { $0.name == package.workbookRelsPath }) {
+            let rels = String(decoding: entries[i].data, as: UTF8.self)
+            if let end = rels.range(of: "</Relationships>", options: .backwards) {
+                var n = 1
+                while rels.contains("Id=\"rId\(n)\"") { n += 1 }
+                let relation = "<Relationship Id=\"rId\(n)\" Type=\"\(metadataRelation)\" Target=\"metadata.xml\"/>"
+                entries[i].data = Data(rels.replacingCharacters(in: end, with: relation + "</Relationships>").utf8)
+            }
+        }
+    }
+
     static func replace(_ entries: inout [ZipEntry], _ path: String, _ data: Data) {
         if let i = entries.firstIndex(where: { $0.name == path }) {
             entries[i].data = data
@@ -487,6 +571,8 @@ enum XLSXWriter {
         }
         for a in state.cells.keys { byRow[a.row, default: []].insert(a.col) }
         for a in sheet.fontEdits.keys { byRow[a.row, default: []].insert(a.col) }
+        // The cells a formula's result fills hold nothing, and are written with what they show.
+        for a in book.spilledCells(sheet: index) { byRow[a.row, default: []].insert(a.col) }
         for r in state.rowAttrs.keys where byRow[r] == nil { byRow[r] = [] }
 
         var out = ""
@@ -535,6 +621,24 @@ enum XLSXWriter {
         let fontEdit = book.sheets[index].fontEdits[a]
         let fileFont = book.package?.font(style: meta?.style)
         let fontChanged = fontEdit.map { f in !(fileFont.map { f.looksLike($0) } ?? false) } ?? false
+        // A cell of a spilling formula taken up from the file, still showing what the file has: the file's own XML.
+        if let original = book.sheets[index].xlsx?.spillOriginals[a], original.input == input, original.style == meta?.style, !fontChanged {
+            let now = input.isEmpty ? book.spilledValue(sheet: index, a) : book.value(sheet: index, a)
+            let fits = input.isEmpty || book.spillReference(sheet: index, a) == original.range
+            if fits, let now, Workbook.sameResult(now, original.value) { return original.xml }
+        }
+        // A cell a spilling formula fills: its result there, so a reader that doesn't recalculate shows it.
+        if input.isEmpty, let filled = book.spilledValue(sheet: index, a) {
+            let st = (fontChanged ? fontEdit.map { styles.style(base: meta?.style, font: $0) } : nil) ?? meta?.style
+            let open = { (t: String?) in "<\(ns)c r=\"\(ref)\"" + (st.map { " s=\"\($0)\"" } ?? "") + (t.map { " t=\"\($0)\"" } ?? "") + ">" }
+            switch filled {
+            case .number(let n): return open(nil) + "<\(ns)v>\(XLSXReader.plain(n))</\(ns)v></\(ns)c>"
+            case .text(let t): return open("str") + "<\(ns)v>\(XMLScanner.escape(t))</\(ns)v></\(ns)c>"
+            case .bool(let b): return open("b") + "<\(ns)v>\(b ? 1 : 0)</\(ns)v></\(ns)c>"
+            case .error(let e): return open("e") + "<\(ns)v>\(XMLScanner.escape(e))</\(ns)v></\(ns)c>"
+            case .empty: return st.map { "<\(ns)c r=\"\(ref)\" s=\"\($0)\"/>" }
+            }
+        }
         // A cell inside a multi-cell array formula holds only a value: write the array's new value there.
         if let m = meta, m.arrayMember != nil,
            !m.fromFile || !Workbook.sameResult(book.value(sheet: index, a), m.originalValue) {
@@ -565,8 +669,15 @@ enum XLSXWriter {
         // Excel marks a formula that spills (FILTER, SORT, or any range result) with cm. Without the mark it
         // opens as an old Ctrl-Shift-Enter array fixed to its range, so the file's formula keeps its mark. One
         // whose range has been broken up loses it: spilling again, it would run into the cells left behind.
-        let spill = meta.flatMap { m in m.array && input == m.originalInput && reach == m.arrayExtent ? m.attrs.first { $0.name == "cm" } : nil }
+        var spill = meta.flatMap { m in m.array && input == m.originalInput && reach == m.arrayExtent ? m.attrs.first { $0.name == "cm" } : nil }
             .map { " cm=\"\(XMLScanner.escape($0.value, attribute: true))\"" } ?? ""
+        // A formula typed here that spills: marked as one, and written with the range it fills now. Where the
+        // file has no way to mark it (see `dynamicMark`), it's an array formula fixed to that range.
+        let fills = book.spillReference(sheet: index, a)
+        if fills != nil, let mark = book.spillMark {
+            spill = " cm=\"\(mark)\""
+            book.usedSpillMark = true
+        }
         func open(_ type: String? = nil) -> String {
             "<\(ns)c r=\"\(ref)\"" + (style.map { " s=\"\($0)\"" } ?? "") + (type.map { " t=\"\($0)\"" } ?? "") + spill + ">"
         }
@@ -600,6 +711,7 @@ enum XLSXWriter {
             let kept = (meta?.fromFile == true ? meta?.formulaAttrs ?? [] : [])
                 .map { " \($0.name)=\"\(XMLScanner.escape($0.value, attribute: true))\"" }.joined()
             var fOpen = "<\(ns)f\(kept)>"
+            if let fills { fOpen = "<\(ns)f t=\"array\" ref=\"\(fills.description)\"\(kept)>" }
             if let e = reach {
                 let range = CellRange(a, CellAddress(row: a.row + e.row, col: a.col + e.col))
                 fOpen = "<\(ns)f t=\"array\" ref=\"\(e == CellAddress(row: 0, col: 0) ? ref : range.description)\"\(kept)>"
@@ -609,7 +721,7 @@ enum XLSXWriter {
             case .number(let n): return open() + f + "<\(ns)v>\(number(n))</\(ns)v>" + close
             case .text(let t): return open("str") + f + "<\(ns)v>\(XMLScanner.escape(t))</\(ns)v>" + close
             case .bool(let b): return open("b") + f + "<\(ns)v>\(b ? 1 : 0)</\(ns)v>" + close
-            case .error(let e) where e != "#NAME?" && e != "#CIRC!" && e != "#ERROR!":
+            case .error(let e) where e != "#NAME?" && e != "#CIRC!" && e != "#ERROR!" && e != "#SPILL!":
                 return open("e") + f + "<\(ns)v>\(XMLScanner.escape(e))</\(ns)v>" + close
             default: return open() + f + close
             }

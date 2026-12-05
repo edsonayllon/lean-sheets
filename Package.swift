@@ -11,13 +11,19 @@ var targets: [Target] = [
     ),
     .target(name: "SheetCore", dependencies: ["CZlib"], path: "Sources/SheetCore"),
     .testTarget(name: "SheetCoreTests", dependencies: ["SheetCore"], path: "Tests/SheetCoreTests"),
+    // What an AI agent can do to a spreadsheet file, and the MCP server that offers it. No AppKit either, so it
+    // builds and is tested on Linux. The MCP server is a program of its own.
+    .target(name: "SheetAgent", dependencies: ["SheetCore"], path: "Sources/SheetAgent"),
+    .executableTarget(name: "lean-sheets-mcp", dependencies: ["SheetAgent"], path: "Sources/lean-sheets-mcp"),
+    .testTarget(name: "SheetAgentTests", dependencies: ["SheetAgent", "SheetCore"], path: "Tests/SheetAgentTests"),
 ]
 
 #if os(macOS)
-targets.append(.executableTarget(name: "LeanSheets", dependencies: ["SheetCore"], path: "Sources/LeanSheets"))
+// The app's built-in assistant runs the same tools as the MCP server, on the workbook that's open.
+targets.append(.executableTarget(name: "LeanSheets", dependencies: ["SheetCore", "SheetAgent"], path: "Sources/LeanSheets"))
 // The app's own tests drive a document, its window and its grid the way a person would (type, cut, paste, undo).
 // They need AppKit, so they run on a Mac with `swift test` and aren't part of the Linux job.
-targets.append(.testTarget(name: "LeanSheetsTests", dependencies: ["LeanSheets", "SheetCore"], path: "Tests/LeanSheetsTests"))
+targets.append(.testTarget(name: "LeanSheetsTests", dependencies: ["LeanSheets", "SheetCore", "SheetAgent"], path: "Tests/LeanSheetsTests"))
 #endif
 
 let package = Package(
