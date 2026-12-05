@@ -1,12 +1,18 @@
 #!/bin/bash
 # Builds "Lean Sheets.app" into build/. Pass --install to also copy it to /Applications.
+#
+# Pass --app-store to build the copy for the Mac App Store into build/app-store/ instead. That one is sandboxed
+# (Resources/AppStore.entitlements), which is what lets the built-in assistant know it's an App Store install,
+# and it leaves the MCP server out. It's signed with an Apple Distribution identity if this Mac has one, and
+# otherwise with a development one, which is enough to run the sandboxed app here. Uploading it also needs a
+# provisioning profile (PROVISIONING_PROFILE=path embeds one) and an installer identity for the .pkg.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 MODE="${1:-}"
 case "$MODE" in
-  "" | --install) ;;
-  *) echo "usage: $0 [--install]" >&2; exit 2 ;;
+  "" | --install | --app-store) ;;
+  *) echo "usage: $0 [--install | --app-store]" >&2; exit 2 ;;
 esac
 
 APP_NAME="Lean Sheets"
@@ -15,6 +21,7 @@ BUNDLE_ID="com.leansheets.app"
 VERSION="${VERSION:-$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null | sed 's/^v//' || true)}"
 VERSION="${VERSION:-0.0.0}"
 APP="build/$APP_NAME.app"
+[ "$MODE" = "--app-store" ] && APP="build/app-store/$APP_NAME.app"
 
 # A hung build fails after BUILD_TIMEOUT seconds (600 by default, under the CI step's 12 minutes; 0 turns it
 # off) with exit code 124. macOS has no timeout(1), so perl runs the command in its own process group and stops
@@ -62,8 +69,10 @@ strip -x "$APP/Contents/MacOS/LeanSheets"
 #   claude mcp add lean-sheets -- "/Applications/Lean Sheets.app/Contents/MacOS/lean-sheets-mcp"
 # This is for the build people download. A Mac App Store build has to leave it out: everything in that bundle
 # is sandboxed, and a sandboxed tool started by another program can't open files by path.
-cp "$BIN_DIR/lean-sheets-mcp" "$APP/Contents/MacOS/lean-sheets-mcp"
-strip -x "$APP/Contents/MacOS/lean-sheets-mcp"
+if [ "$MODE" != "--app-store" ]; then
+  cp "$BIN_DIR/lean-sheets-mcp" "$APP/Contents/MacOS/lean-sheets-mcp"
+  strip -x "$APP/Contents/MacOS/lean-sheets-mcp"
+fi
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 
@@ -153,6 +162,26 @@ PLIST
 
 # A stable signing identity (looked up here, never stored in the repo) keeps macOS from asking for folder access
 # again after every rebuild. Without one the app is signed ad hoc, which is fine for running it on this Mac.
+if [ "$MODE" = "--app-store" ]; then
+  IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  IDENTITY="$(echo "$IDENTITIES" | awk -F'"' '/Apple Distribution|3rd Party Mac Developer Application/ {print $2; exit}')"
+  KIND="for the App Store"
+  if [ -z "$IDENTITY" ]; then
+    IDENTITY="$(echo "$IDENTITIES" | awk -F'"' '/Apple Development/ {print $2; exit}')"
+    KIND="for running here only (no Apple Distribution identity on this Mac)"
+  fi
+  if [ -n "${PROVISIONING_PROFILE:-}" ]; then cp "$PROVISIONING_PROFILE" "$APP/Contents/embedded.provisionprofile"; fi
+  codesign --force --options runtime --entitlements Resources/AppStore.entitlements --sign "${IDENTITY:--}" "$APP"
+  codesign --verify --strict "$APP"
+  echo "Built $APP ($(du -sh "$APP" | cut -f1), sandboxed, signed $KIND)"
+  # The App Store takes an installer package, signed with the installer identity.
+  INSTALLER="$(security find-identity -v 2>/dev/null | awk -F'"' '/3rd Party Mac Developer Installer|Mac Installer Distribution/ {print $2; exit}' || true)"
+  if [ -n "$INSTALLER" ] && [ "$KIND" = "for the App Store" ]; then
+    capped productbuild --component "$APP" /Applications --sign "$INSTALLER" "build/app-store/$APP_NAME.pkg"
+    echo "Packaged build/app-store/$APP_NAME.pkg"
+  fi
+  exit 0
+fi
 IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application/ {print $2; exit}' || true)"
 codesign --force --sign "${IDENTITY:--}" "$APP"
 codesign --verify --strict "$APP"
