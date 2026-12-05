@@ -168,6 +168,7 @@ final class SheetDocument: NSDocument {
                 self.workbook = book
                 self.currentSheet = min(sheet, book.sheets.count - 1)
                 self.undoManager?.removeAllActions()
+                self.assisted = nil
                 self.onReload?()
             }
             completionHandler(error)
@@ -208,6 +209,7 @@ final class SheetDocument: NSDocument {
         currentSheet = min(sheet, book.sheets.count - 1)
         fileModificationDate = onDisk
         undoManager?.removeAllActions()
+        assisted = nil
         onExternalChange?(SheetDocument.changedCells(from: before, to: book, sheet: currentSheet))
         return true
     }
@@ -239,6 +241,7 @@ final class SheetDocument: NSDocument {
     func setInputs(_ changes: [CellAddress: String], sheet: Int, actionName: String) -> Bool {
         // An edit to an array formula's cells that's allowed (a new formula for it, or all of it cleared) is
         // more than those cells' text changing, so undo restores the workbook as it was.
+        assisted = nil
         if workbook.coversArrayFormulas(sheet: sheet, changes.keys) {
             return attempt(actionName, sheet: sheet) { $0.setInputs(sheet: sheet, changes) }
         }
@@ -272,6 +275,7 @@ final class SheetDocument: NSDocument {
     /// undo and the window is told why.
     @discardableResult
     func attempt(_ actionName: String, sheet: Int, _ body: (Workbook) -> CellRange?) -> Bool {
+        assisted = nil
         let before = workbook.snapshot()
         if let stopped = body(workbook) {
             onRefuse?(sheet, stopped)
@@ -294,5 +298,70 @@ final class SheetDocument: NSDocument {
             doc.onChange?(sheet, nil)
         }
         undoManager?.setActionName(actionName)
+    }
+
+    // MARK: Changes made by the assistant
+
+    /// What the assistant changed while answering one question: the workbook before its first change and
+    /// after its latest. It's one step on the undo list however many changes the answer took.
+    private final class AssistedEdit {
+        let question: UUID
+        let before: Workbook.Snapshot
+        var after: Workbook.Snapshot
+        var sheet: Int
+
+        init(question: UUID, before: Workbook.Snapshot, after: Workbook.Snapshot, sheet: Int) {
+            self.question = question
+            self.before = before
+            self.after = after
+            self.sheet = sheet
+        }
+    }
+
+    /// The assistant's step at the top of the undo list, while nothing else has happened since. A change by
+    /// the person, an undo, a save in another format or a reload closes it, and the assistant's next change
+    /// starts a step of its own.
+    private var assisted: AssistedEdit?
+
+    /// Runs one of the assistant's tools on the workbook. `body` returns the tool's answer and what it changed
+    /// (nil if it only read), and a tool that throws has changed nothing. The changes made for one `question`
+    /// undo together.
+    func assist<T>(_ question: UUID, _ body: (Workbook) throws -> (result: T, change: (sheet: Int, cells: [CellAddress]?)?)) rethrows -> T {
+        let before = workbook.snapshot()
+        let ran: (result: T, change: (sheet: Int, cells: [CellAddress]?)?)
+        do {
+            ran = try body(workbook)
+        } catch {
+            // A refusal comes before anything is written. Restoring is for a failure that didn't.
+            workbook.restore(before)
+            throw error
+        }
+        guard let done = ran.change else { return ran.result }
+        if let edit = assisted, edit.question == question {
+            edit.after = workbook.snapshot()
+            edit.sheet = done.sheet
+            // A save in between made the document clean; it has changed again.
+            if !isDocumentEdited { updateChangeCount(.changeDone) }
+        } else {
+            let edit = AssistedEdit(question: question, before: before, after: workbook.snapshot(), sheet: done.sheet)
+            assisted = edit
+            registerAssisted(edit, restoresBefore: true)
+        }
+        onAssist?(done.sheet, done.cells)
+        return ran.result
+    }
+
+    /// Called after the assistant changed the workbook, in place of `onChange`.
+    var onAssist: ((_ sheet: Int, _ cells: [CellAddress]?) -> Void)?
+
+    private func registerAssisted(_ edit: AssistedEdit, restoresBefore: Bool) {
+        undoManager?.registerUndo(withTarget: self) { doc in
+            // Undone or redone, the step is whole: nothing is added to it afterwards.
+            doc.assisted = nil
+            doc.workbook.restore(restoresBefore ? edit.before : edit.after)
+            doc.registerAssisted(edit, restoresBefore: !restoresBefore)
+            doc.onChange?(edit.sheet, nil)
+        }
+        undoManager?.setActionName("Assistant Changes")
     }
 }

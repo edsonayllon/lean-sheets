@@ -1,12 +1,12 @@
 import Foundation
 import SheetCore
 
-/// What an AI agent can do to a spreadsheet file: look at it, read a range, find text and write cells. Each call
-/// opens the file, does one thing and (for a write) saves it, through the same engine as the app, so a write
-/// changes only the cells it names and the rest of the file comes back as it was.
+/// What an AI agent can do to a spreadsheet: look at it, read a range, find text and write cells, through the
+/// same engine as the app, so a write changes only the cells it names and the rest comes back as it was.
 ///
-/// The tools are described once here and used by every way in: the MCP server today, an assistant inside the
-/// app later.
+/// The tools are described once here and offered two ways. The MCP server gives them a file's path: each call
+/// opens the file, does one thing and (for a write) saves it. The assistant inside the app gives them the
+/// workbook that's open in a window: nothing is opened or saved, and the app puts each change on its undo list.
 public enum SheetTools {
     public struct Failure: Error, Equatable {
         public var message: String
@@ -19,6 +19,13 @@ public enum SheetTools {
         public var description: String
         public var inputSchema: JSON
         public var readOnly: Bool
+    }
+
+    /// What a tool changed in an open workbook, for the app to show: the sheet, and the cells if it was cells
+    /// (nil when rows or columns moved).
+    public struct Change: Equatable {
+        public var sheet: Int
+        public var cells: [CellAddress]?
     }
 
     /// The most one `read_range` returns. A model reads every cell it's given, so a large sheet is read in parts.
@@ -43,18 +50,40 @@ public enum SheetTools {
         "description": "Sheet name, or its number counting from 1. Leave out for the first sheet.",
     ]
 
-    public static let tools: [Tool] = [
+    /// The tools for files, each taking the file's `path`: what the MCP server offers.
+    public static let tools: [Tool] = definitions(open: false)
+    /// The same tools for the workbook open in the app: no `path`, and no `dry_run`, since a change there is
+    /// seen at once and can be undone.
+    public static let openTools: [Tool] = definitions(open: true)
+
+    /// An input schema. For a file it takes `path` first and, for a change, `dry_run`.
+    static func schema(open: Bool, _ properties: [String: JSON], required: [String] = [], changes: Bool = false) -> JSON {
+        var properties = properties
+        var required = required
+        if !open {
+            properties["path"] = pathProperty
+            required.insert("path", at: 0)
+            if changes { properties["dry_run"] = ["type": "boolean", "description": "Work out the result but don't save the file."] }
+        }
+        return [
+            "type": "object",
+            "properties": .object(properties),
+            "required": .array(required.map(JSON.string)),
+            "additionalProperties": false,
+        ]
+    }
+
+    static func definitions(open: Bool) -> [Tool] {
+        // In the app a change shows in the window and waits for the person to save; for a file it's saved.
+        let saves = open ? "" : " and saves the file"
+        return [
         Tool(
             name: "describe_workbook",
-            title: "Describe a spreadsheet file",
-            description: "Lists the sheets of a .csv, .tsv or .xlsx file with each one's size and first row. "
+            title: open ? "Describe the open spreadsheet" : "Describe a spreadsheet file",
+            description: (open ? "Lists the sheets of the spreadsheet the person has open with each one's size and first row. "
+                               : "Lists the sheets of a .csv, .tsv or .xlsx file with each one's size and first row. ")
                 + "Call this first to learn the sheet names and where the data is.",
-            inputSchema: [
-                "type": "object",
-                "properties": ["path": pathProperty],
-                "required": ["path"],
-                "additionalProperties": false,
-            ],
+            inputSchema: schema(open: open, [:]),
             readOnly: true),
         Tool(
             name: "read_range",
@@ -63,155 +92,133 @@ public enum SheetTools {
                 + "showing each cell as the spreadsheet shows it ($1,200.00, 15%, 2026-11-27), followed by the "
                 + "formulas in the range. Without a range it reads the sheet from A1. At most \(maxRows) rows and "
                 + "\(maxColumns) columns come back per call; the reply says when there is more.",
-            inputSchema: [
-                "type": "object",
-                "properties": [
-                    "path": pathProperty,
-                    "sheet": sheetProperty,
-                    "range": ["type": "string", "description": "A range such as A1:F40, or one cell such as B7."],
-                ],
-                "required": ["path"],
-                "additionalProperties": false,
-            ],
+            inputSchema: schema(open: open, [
+                "sheet": sheetProperty,
+                "range": ["type": "string", "description": "A range such as A1:F40, or one cell such as B7."],
+            ]),
             readOnly: true),
         Tool(
             name: "find",
             title: "Find text",
             description: "Finds the cells whose shown text contains the query, ignoring case, in one sheet or "
                 + "in every sheet. Returns each cell's address and text, up to \(maxMatches) matches.",
-            inputSchema: [
-                "type": "object",
-                "properties": [
-                    "path": pathProperty,
-                    "query": ["type": "string", "description": "The text to look for."],
-                    "sheet": [
-                        "type": "string",
-                        "description": "Sheet name, or its number counting from 1. Leave out to search every sheet.",
-                    ],
+            inputSchema: schema(open: open, [
+                "query": ["type": "string", "description": "The text to look for."],
+                "sheet": [
+                    "type": "string",
+                    "description": "Sheet name, or its number counting from 1. Leave out to search every sheet.",
                 ],
-                "required": ["path", "query"],
-                "additionalProperties": false,
-            ],
+            ], required: ["query"]),
             readOnly: true),
         Tool(
             name: "write_cells",
             title: "Write cells",
-            description: "Sets cells as if typed in and saves the file in its own format. A value starting with = "
+            description: "Sets cells as if typed in\(open ? "" : " and saves the file in its own format"). A value starting with = "
                 + "is a formula; an empty string clears the cell. Only the named cells change: the rest of the "
-                + "file, formatting included, is kept as it was. The reply lists what changed and what the "
+                + "\(open ? "spreadsheet" : "file"), formatting included, is kept as it was. The reply lists what changed and what the "
                 + "formulas that depend on it now show. Give single cells in `cells`, or a block of rows in `rows` "
-                + "starting at `start`. Set `dry_run` to see the result without saving.",
-            inputSchema: [
-                "type": "object",
-                "properties": [
-                    "path": pathProperty,
-                    "sheet": sheetProperty,
-                    "cells": [
-                        "type": "object",
-                        "description": "Cell address to what to type there, for example {\"D2\": \"8\", \"F20\": \"=SUM(F2:F16)\"}.",
-                        "additionalProperties": ["type": ["string", "number", "boolean", "null"]],
-                    ],
-                    "start": ["type": "string", "description": "Top-left cell for `rows`, such as A20."],
-                    "rows": [
-                        "type": "array",
-                        "description": "Rows of values written from `start`, each an array of what to type in the cells.",
-                        "items": ["type": "array", "items": ["type": ["string", "number", "boolean", "null"]]],
-                    ],
-                    "dry_run": ["type": "boolean", "description": "Work out the result but don't save the file."],
+                + "starting at `start`."
+                + (open ? " The person sees the change at once and can undo it." : " Set `dry_run` to see the result without saving."),
+            inputSchema: schema(open: open, [
+                "sheet": sheetProperty,
+                "cells": [
+                    "type": "object",
+                    "description": "Cell address to what to type there, for example {\"D2\": \"8\", \"F20\": \"=SUM(F2:F16)\"}.",
+                    "additionalProperties": ["type": ["string", "number", "boolean", "null"]],
                 ],
-                "required": ["path"],
-                "additionalProperties": false,
-            ],
+                "start": ["type": "string", "description": "Top-left cell for `rows`, such as A20."],
+                "rows": [
+                    "type": "array",
+                    "description": "Rows of values written from `start`, each an array of what to type in the cells.",
+                    "items": ["type": "array", "items": ["type": ["string", "number", "boolean", "null"]]],
+                ],
+            ], changes: true),
             readOnly: false),
         Tool(
             name: "insert",
             title: "Insert rows or columns",
-            description: "Inserts empty rows above a row, or empty columns to the left of a column, and saves the "
-                + "file. Everything below or to the right moves over, and formulas that refer to it are updated to "
+            description: "Inserts empty rows above a row, or empty columns to the left of a column\(open ? "" : ","+saves). "
+                + "Everything below or to the right moves over, and formulas that refer to it are updated to "
                 + "follow. Give `row` (a row number) or `column` (a column letter), not both.",
-            inputSchema: [
-                "type": "object",
-                "properties": [
-                    "path": pathProperty,
-                    "sheet": sheetProperty,
-                    "row": ["type": "integer", "description": "Insert above this row, such as 5."],
-                    "column": ["type": "string", "description": "Insert to the left of this column, such as C."],
-                    "count": ["type": "integer", "description": "How many to insert. 1 if left out."],
-                    "dry_run": ["type": "boolean", "description": "Work out the result but don't save the file."],
-                ],
-                "required": ["path"],
-                "additionalProperties": false,
-            ],
+            inputSchema: schema(open: open, [
+                "sheet": sheetProperty,
+                "row": ["type": "integer", "description": "Insert above this row, such as 5."],
+                "column": ["type": "string", "description": "Insert to the left of this column, such as C."],
+                "count": ["type": "integer", "description": "How many to insert. 1 if left out."],
+            ], changes: true),
             readOnly: false),
         Tool(
             name: "delete",
             title: "Delete rows or columns",
-            description: "Deletes whole rows or whole columns, with what they hold, and saves the file. Everything "
+            description: "Deletes whole rows or whole columns, with what they hold\(open ? "" : ","+saves). Everything "
                 + "below or to the right moves in, and formulas are updated; one that referred to a deleted cell "
                 + "shows #REF!. To empty cells without moving anything, use write_cells with empty strings. Give "
                 + "`row` or `column`, not both.",
-            inputSchema: [
-                "type": "object",
-                "properties": [
-                    "path": pathProperty,
-                    "sheet": sheetProperty,
-                    "row": ["type": "integer", "description": "The first row to delete, such as 5."],
-                    "column": ["type": "string", "description": "The first column to delete, such as C."],
-                    "count": ["type": "integer", "description": "How many to delete. 1 if left out."],
-                    "dry_run": ["type": "boolean", "description": "Work out the result but don't save the file."],
-                ],
-                "required": ["path"],
-                "additionalProperties": false,
-            ],
+            inputSchema: schema(open: open, [
+                "sheet": sheetProperty,
+                "row": ["type": "integer", "description": "The first row to delete, such as 5."],
+                "column": ["type": "string", "description": "The first column to delete, such as C."],
+                "count": ["type": "integer", "description": "How many to delete. 1 if left out."],
+            ], changes: true),
             readOnly: false),
         Tool(
             name: "sort",
             title: "Sort rows",
-            description: "Sorts the rows of a sheet by one column and saves the file. Numbers sort as numbers and "
+            description: "Sorts the rows of a sheet by one column\(saves). Numbers sort as numbers and "
                 + "text as text. A title row at the top stays where it is: it's detected, or say so with `header`. "
                 + "Without `rows`, the block of data from the top down to the first empty row is sorted, so totals "
                 + "kept below a gap stay where they are.",
-            inputSchema: [
-                "type": "object",
-                "properties": [
-                    "path": pathProperty,
-                    "sheet": sheetProperty,
-                    "column": ["type": "string", "description": "The column to sort by, such as B."],
-                    "rows": ["type": "string", "description": "The rows to sort, as first:last, such as 2:16. Leave out for the block of data at the top."],
-                    "descending": ["type": "boolean", "description": "Largest first, or Z to A. Smallest first if left out."],
-                    "header": ["type": "boolean", "description": "Whether row 1 is a title row that stays on top. Detected if left out."],
-                    "dry_run": ["type": "boolean", "description": "Work out the result but don't save the file."],
-                ],
-                "required": ["path", "column"],
-                "additionalProperties": false,
-            ],
+            inputSchema: schema(open: open, [
+                "sheet": sheetProperty,
+                "column": ["type": "string", "description": "The column to sort by, such as B."],
+                "rows": ["type": "string", "description": "The rows to sort, as first:last, such as 2:16. Leave out for the block of data at the top."],
+                "descending": ["type": "boolean", "description": "Largest first, or Z to A. Smallest first if left out."],
+                "header": ["type": "boolean", "description": "Whether row 1 is a title row that stays on top. Detected if left out."],
+            ], required: ["column"], changes: true),
             readOnly: false),
-    ]
+        ]
+    }
 
-    /// Runs a tool and returns what to tell the agent. A `Failure` is something the agent can act on (a path
-    /// that isn't there, a range that isn't one); it's told in words, with what to do instead.
+    /// Runs a tool on the file its `path` names and returns what to tell the agent. A `Failure` is something
+    /// the agent can act on (a path that isn't there, a range that isn't one); it's told in words, with what
+    /// to do instead.
     public static func call(_ name: String, _ arguments: JSON) throws -> String {
+        guard tools.contains(where: { $0.name == name }) else { throw Failure("There is no tool named \(name).") }
+        return try run(name, arguments, on: try open(arguments)).text
+    }
+
+    /// Runs a tool on a workbook that's open in the app. Nothing is read from disk or saved: a write changes
+    /// `book` itself and says which cells, and making that undoable is the caller's part. A tool that throws
+    /// has changed nothing.
+    public static func call(_ name: String, _ arguments: JSON, on book: Workbook, named: String) throws -> (text: String, change: Change?) {
+        guard openTools.contains(where: { $0.name == name }) else { throw Failure("There is no tool named \(name).") }
+        if arguments["dry_run"]?.bool == true { throw Failure("There's no dry run here. Make the change: the person sees it and can undo it.") }
+        return try run(name, arguments, on: OpenFile(url: nil, book: book, isTabSeparated: false, name: named))
+    }
+
+    static func run(_ name: String, _ arguments: JSON, on file: OpenFile) throws -> (text: String, change: Change?) {
         switch name {
-        case "describe_workbook": return try describe(arguments)
-        case "read_range": return try readRange(arguments)
-        case "find": return try find(arguments)
-        case "write_cells": return try writeCells(arguments)
-        case "insert": return try insertOrDelete(arguments, deleting: false)
-        case "delete": return try insertOrDelete(arguments, deleting: true)
-        case "sort": return try sort(arguments)
+        case "describe_workbook": return (describe(file), nil)
+        case "read_range": return (try readRange(file, arguments), nil)
+        case "find": return (try find(file, arguments), nil)
+        case "write_cells": return try writeCells(file, arguments)
+        case "insert": return try insertOrDelete(file, arguments, deleting: false)
+        case "delete": return try insertOrDelete(file, arguments, deleting: true)
+        case "sort": return try sort(file, arguments)
         default: throw Failure("There is no tool named \(name).")
         }
     }
 
     // MARK: Files
 
+    /// The workbook a tool works on: read from a file, or (with no `url`) the one open in the app.
     struct OpenFile {
-        var url: URL
+        var url: URL?
         var book: Workbook
         var isTabSeparated: Bool
         /// Set for a format that's read by converting it (.ods, .xls): it can't be saved back as it was.
         var convertedFrom: String?
-        var name: String { url.lastPathComponent }
+        var name: String
     }
 
     static func open(_ arguments: JSON) throws -> OpenFile {
@@ -230,19 +237,20 @@ public enum SheetTools {
             guard let book = ext == "ods" ? try? ODS.read(data) : try? XLS.read(data) else {
                 throw Failure("\(url.lastPathComponent) couldn't be read as \(kind). It may be damaged or protected with a password.")
             }
-            return OpenFile(url: url, book: book, isTabSeparated: false, convertedFrom: kind)
+            return OpenFile(url: url, book: book, isTabSeparated: false, convertedFrom: kind, name: url.lastPathComponent)
         }
         if ext == "xlsx" {
             guard let book = try? Workbook.open(xlsx: data) else {
                 throw Failure("\(url.lastPathComponent) couldn't be read as an Excel workbook. It may be damaged or protected with a password.")
             }
-            return OpenFile(url: url, book: book, isTabSeparated: false)
+            return OpenFile(url: url, book: book, isTabSeparated: false, name: url.lastPathComponent)
         }
         let name = url.deletingPathExtension().lastPathComponent
-        return OpenFile(url: url, book: Workbook.open(csv: data, name: name, delimiter: tabs ? 9 : nil), isTabSeparated: tabs)
+        return OpenFile(url: url, book: Workbook.open(csv: data, name: name, delimiter: tabs ? 9 : nil), isTabSeparated: tabs, name: url.lastPathComponent)
     }
 
     static func save(_ file: OpenFile) throws {
+        guard let url = file.url else { return }
         if let kind = file.convertedFrom {
             throw Failure("Nothing was changed. \(file.name) is \(kind), which Lean Sheets reads but doesn't write. Open it in Lean Sheets and save it as .xlsx, then edit that file.")
         }
@@ -253,7 +261,7 @@ public enum SheetTools {
             data = d
         case .csv: data = file.book.csvData(sheet: 0)
         }
-        do { try data.write(to: file.url, options: .atomic) } catch {
+        do { try data.write(to: url, options: .atomic) } catch {
             throw Failure("\(file.name) couldn't be saved (\(error.localizedDescription)). The file is unchanged.")
         }
     }
@@ -314,8 +322,7 @@ public enum SheetTools {
 
     // MARK: Tools
 
-    static func describe(_ arguments: JSON) throws -> String {
-        let file = try open(arguments)
+    static func describe(_ file: OpenFile) -> String {
         let kind = file.convertedFrom.map { $0.replacingOccurrences(of: "an ", with: "") + ", read-only" }
             ?? (file.book.format == .xlsx ? "Excel workbook" : file.isTabSeparated ? "tab-separated text" : "delimited text")
         var lines = ["\(file.name): \(kind), \(file.book.sheets.count) sheet\(file.book.sheets.count == 1 ? "" : "s")"]
@@ -332,8 +339,7 @@ public enum SheetTools {
         return lines.joined(separator: "\n")
     }
 
-    static func readRange(_ arguments: JSON) throws -> String {
-        let file = try open(arguments)
+    static func readRange(_ file: OpenFile, _ arguments: JSON) throws -> String {
         var sheet = try sheetIndex(arguments["sheet"], in: file.book)
         let name = { file.book.sheets[sheet].name }
         var asked: CellRange
@@ -378,8 +384,7 @@ public enum SheetTools {
         return lines.joined(separator: "\n")
     }
 
-    static func find(_ arguments: JSON) throws -> String {
-        let file = try open(arguments)
+    static func find(_ file: OpenFile, _ arguments: JSON) throws -> String {
         guard let query = arguments["query"]?.string, !query.isEmpty else { throw Failure("Give the text to look for in `query`.") }
         let sheets: [Int]
         switch arguments["sheet"] {
@@ -418,6 +423,8 @@ public enum SheetTools {
 
     /// The first line of a change's answer, and the save that goes with it.
     static func finish(_ file: OpenFile, dryRun: Bool) throws -> String {
+        // Open in the app: the change is on screen, and saving is the person's to do.
+        if file.url == nil { return "Changed \(file.name), which is open in Lean Sheets. It isn't saved to disk until the person saves." }
         if dryRun {
             if let kind = file.convertedFrom { return "Dry run: \(file.name) is \(kind) and can't be saved; this is what the change would give." }
             return "Dry run: \(file.name) was not saved."
@@ -431,8 +438,7 @@ public enum SheetTools {
         return "\(book.sheets[sheet].name) now holds \(used.rowCount) row\(used.rowCount == 1 ? "" : "s") × \(used.colCount) column\(used.colCount == 1 ? "" : "s") (\(used.description))."
     }
 
-    static func insertOrDelete(_ arguments: JSON, deleting: Bool) throws -> String {
-        let file = try open(arguments)
+    static func insertOrDelete(_ file: OpenFile, _ arguments: JSON, deleting: Bool) throws -> (text: String, change: Change?) {
         let book = file.book
         let sheet = try sheetIndex(arguments["sheet"], in: book)
         let row = wholeNumber(arguments["row"])
@@ -467,11 +473,10 @@ public enum SheetTools {
             throw Failure("Nothing was changed. \(stopped.description) is filled by one array formula, which can't be split: insert or delete outside it, or take all of it.")
         }
         let head = try finish(file, dryRun: arguments["dry_run"]?.bool ?? false)
-        return "\(head)\n\(what) on \(name). Formulas were updated to follow.\n\(size(book, sheet))"
+        return ("\(head)\n\(what) on \(name). Formulas were updated to follow.\n\(size(book, sheet))", Change(sheet: sheet, cells: nil))
     }
 
-    static func sort(_ arguments: JSON) throws -> String {
-        let file = try open(arguments)
+    static func sort(_ file: OpenFile, _ arguments: JSON) throws -> (text: String, change: Change?) {
         let book = file.book
         let sheet = try sheetIndex(arguments["sheet"], in: book)
         guard let column = try columnIndex(arguments["column"]) else { throw Failure("Give the column to sort by in `column`, such as B.") }
@@ -499,7 +504,8 @@ public enum SheetTools {
         }
         let head = try finish(file, dryRun: arguments["dry_run"]?.bool ?? false)
         let top = (0..<min(3, end - first)).map { flat(book.display(sheet: sheet, CellAddress(row: first + $0, col: column)).text) }
-        return "\(head)\nSorted rows \(first + 1) to \(end) of \(name) by column \(CellAddress.columnName(column)), \(descending ? "largest first" : "smallest first")\(header && first == 1 ? "; row 1 stayed on top as the title row" : "").\nColumn \(CellAddress.columnName(column)) now starts: \(top.joined(separator: ", "))."
+        let text = "\(head)\nSorted rows \(first + 1) to \(end) of \(name) by column \(CellAddress.columnName(column)), \(descending ? "largest first" : "smallest first")\(header && first == 1 ? "; row 1 stayed on top as the title row" : "").\nColumn \(CellAddress.columnName(column)) now starts: \(top.joined(separator: ", "))."
+        return (text, Change(sheet: sheet, cells: nil))
     }
 
     /// What a JSON value types into a cell.
@@ -515,8 +521,7 @@ public enum SheetTools {
         }
     }
 
-    static func writeCells(_ arguments: JSON) throws -> String {
-        let file = try open(arguments)
+    static func writeCells(_ file: OpenFile, _ arguments: JSON) throws -> (text: String, change: Change?) {
         var sheet = try sheetIndex(arguments["sheet"], in: file.book)
         var changes: [CellAddress: String] = [:]
         if let cells = arguments["cells"]?.object {
@@ -601,15 +606,20 @@ public enum SheetTools {
         lines.append("Changed \(changes.count) cell\(changes.count == 1 ? "" : "s")\(changed.isEmpty ? "; they show what they did before." : ":")")
         lines += changed.prefix(maxListed)
         if changed.count > maxListed { lines.append("… and \(changed.count - maxListed) more") }
+        // The cells on the written sheet that now show something else, for the app to light up with the written ones.
+        var lit = Set(changes.keys)
         var moved = watched.compactMap { w -> String? in
             let new = book.display(sheet: w.sheet, w.cell).text
-            return new == w.before ? nil : "\(book.sheets[w.sheet].name)!\(w.cell)\t\(flat(w.before)) → \(flat(new))"
+            if new == w.before { return nil }
+            if w.sheet == sheet { lit.insert(w.cell) }
+            return "\(book.sheets[w.sheet].name)!\(w.cell)\t\(flat(w.before)) → \(flat(new))"
         }
         let filledAfter = filled()
         for s in book.sheets.indices {
             let cells = Set(filledBefore[s, default: [:]].keys).union(filledAfter[s, default: [:]].keys)
             for a in cells.sorted() where !(s == sheet && changes[a] != nil) {
                 let old = filledBefore[s]?[a] ?? "", new = filledAfter[s]?[a] ?? ""
+                if old != new, s == sheet { lit.insert(a) }
                 if old != new { moved.append("\(book.sheets[s].name)!\(a)\t\(flat(old.isEmpty ? "(empty)" : old)) → \(flat(new.isEmpty ? "(empty)" : new))") }
             }
         }
@@ -618,6 +628,6 @@ public enum SheetTools {
             lines += moved.prefix(maxListed)
             if moved.count > maxListed { lines.append("… and \(moved.count - maxListed) more") }
         }
-        return lines.joined(separator: "\n")
+        return (lines.joined(separator: "\n"), Change(sheet: sheet, cells: lit.sorted()))
     }
 }

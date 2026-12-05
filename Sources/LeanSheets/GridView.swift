@@ -115,6 +115,9 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         return out
     }
     var matches = Set<CellAddress>() { didSet { needsDisplay = true } }
+    /// The cells the assistant's last answer changed. They stay lit until the next change, so what it did can
+    /// be read off the sheet after the flash has gone.
+    var lit = Set<CellAddress>() { didSet { if lit != oldValue { needsDisplay = true } } }
     private(set) var hovered: CellAddress?
 
     private let rangeLayer = CALayer()
@@ -258,6 +261,7 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
         guard firstRow <= lastRow, firstCol <= lastCol else { return }
         let hovered = sticky ? nil : self.hovered
         let matches = sticky ? [] : self.matches
+        let lit = sticky ? [] : self.lit
 
         // Hover and find highlights under everything.
         if let h = hovered, mode == .cells, editor == nil {
@@ -268,6 +272,12 @@ final class GridView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
             Theme.findHighlight.setFill()
             for m in matches where m.row >= firstRow && m.row <= lastRow && m.col >= firstCol && m.col <= lastCol {
                 rect(for: m).fill()
+            }
+        }
+        if !lit.isEmpty {
+            Theme.selectionStrong.setFill()
+            for c in lit where c.row >= firstRow && c.row <= lastRow && c.col >= firstCol && c.col <= lastCol {
+                rect(for: c).fill()
             }
         }
 

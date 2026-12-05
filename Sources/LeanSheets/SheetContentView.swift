@@ -28,6 +28,18 @@ final class SheetContentView: NSView {
     /// The same ground behind the row numbers, which the sheet scrolls under sideways.
     private let sideSurface: NSView = SheetContentView.makeEdgeSurface()
 
+    /// The assistant's panel, down the window's right edge when it's open. The sheet keeps everything to its left.
+    var sidePanel: NSView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let sidePanel { addSubview(sidePanel) }
+            needsLayout = true
+        }
+    }
+    /// How much of the window the panel has: its full width when open, and none when closed.
+    var sidePanelWidth: CGFloat = 0 { didSet { needsLayout = true } }
+    static let sidePanelFullWidth: CGFloat = 340
+
     private static func makeEdgeSurface() -> NSView {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
@@ -103,15 +115,20 @@ final class SheetContentView: NSView {
 
     override func layout() {
         super.layout()
-        let w = bounds.width, h = bounds.height
+        // The panel never takes more than half the window, so there's always a sheet to see beside it.
+        let side = sidePanel == nil ? 0 : min(sidePanelWidth, (bounds.width / 2).rounded())
+        let w = bounds.width - side, h = bounds.height
+        sidePanel?.frame = NSRect(x: w, y: 0, width: max(side, min(SheetContentView.sidePanelFullWidth, (bounds.width / 2).rounded())), height: h)
+        sidePanel?.isHidden = side == 0
         // The window's content runs under the toolbar; everything above the grid is see-through.
         let top = safeAreaInsets.top
         let fb = FormulaBar.height
         let hh = headerHeight, rw = rowHeaderWidth, bar = Theme.bottomBarHeight
         let gridTop = top + fb + hh
         topSurface.frame = NSRect(x: 0, y: 0, width: w, height: gridTop)
-        // The column letters keep clear glass; the fade starts above them.
-        topFade.frame = NSRect(x: 0, y: 0, width: w, height: gridTop - hh)
+        // The column letters keep clear glass; the fade starts above them. It runs the window's whole width,
+        // so the toolbar sits on one ground and the panel begins beneath it.
+        topFade.frame = NSRect(x: 0, y: 0, width: bounds.width, height: gridTop - hh)
         formulaBar.frame = NSRect(x: 0, y: top, width: w, height: fb)
         corner.frame = NSRect(x: 0, y: top + fb, width: rw, height: hh)
         columnHeader.frame = NSRect(x: rw, y: top + fb, width: w - rw, height: hh)
