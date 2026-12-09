@@ -21,27 +21,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The same Swift as the Linux job (swift:6.1-noble), so a difference isn't a compiler version.
           - runner: windows-latest
             arch: amd64
-          # Cross-compiling ARM64 on x64 fails in the Windows SDK's headers (WinSDK's module, Swift 6.1), so
-          # ARM64 builds on an ARM64 machine.
+            swift: '6.1'
+          # Swift 6.1 can't build the Windows SDK's ARM64 headers (10.0.26100) as a module, natively or across from
+          # x64 ("_ARM64_BARRIER_ISHST is ambiguous"), so ARM64 builds on an ARM64 machine with Swift 6.2.
           - runner: windows-11-arm
             arch: arm64
+            swift: '6.2'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
         timeout-minutes: 3
-      # The same Swift as the Linux job (swift:6.1-noble), so a difference isn't a compiler version.
       - uses: compnerd/gha-setup-swift@v0.5.1
         timeout-minutes: 12
         with:
-          swift-version: swift-6.1-release
-          swift-build: 6.1-RELEASE
+          swift-version: swift-${{ matrix.swift }}-release
+          swift-build: ${{ matrix.swift }}-RELEASE
           build_arch: ${{ matrix.arch }}
-          # Swift 6.1's module maps for the Windows SDK don't build its ARM64 headers (10.0.26100) as a module;
-          # the action brings them up to date for the installed compiler.
-          update-sdk-modules: true
       - name: Build
         timeout-minutes: 12
         run: swift build
