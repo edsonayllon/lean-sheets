@@ -1,0 +1,64 @@
+# Builds and tests the engine, the agent tools and lean-sheets-mcp on Windows. Run by hand (Actions > Windows):
+# Windows minutes bill at 2x, and a run is about 15-20 minutes (installing Swift alone is several), so roughly
+# 30-40 Linux-minute equivalents. Nothing here runs on a push or a pull request; the Linux "Tests" job covers
+# those.
+#
+# It also answers two questions the Windows app depends on and prints them in the log: which DLLs a build needs
+# next to it (and how big they are), and whether this x64 machine can build for ARM64 too.
+name: Windows
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        timeout-minutes: 3
+      # The same Swift as the Linux job (swift:6.1-noble), so a difference isn't a compiler version.
+      - uses: compnerd/gha-setup-swift@v0.5.1
+        timeout-minutes: 12
+        with:
+          swift-version: swift-6.1-release
+          swift-build: 6.1-RELEASE
+      - name: Build
+        timeout-minutes: 12
+        run: swift build
+      - name: Test
+        timeout-minutes: 10
+        run: swift test
+      - name: Release build of lean-sheets-mcp
+        timeout-minutes: 12
+        run: swift build -c release --product lean-sheets-mcp
+      - name: Answer it a message
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $bin = swift build -c release --show-bin-path
+          $reply = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | & "$bin\lean-sheets-mcp.exe"
+          Write-Output $reply
+          if ($reply -notmatch '"id":1') { throw "lean-sheets-mcp didn't answer" }
+      - name: What a build needs beside it
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $bin = swift build -c release --show-bin-path
+          $dumpbin = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
+            Where-Object FullName -match 'Hostx64\\x64' | Select-Object -First 1
+          if ($dumpbin) { & $dumpbin.FullName /dependents "$bin\lean-sheets-mcp.exe" }
+          $runtime = Split-Path (Get-Command swiftCore.dll -ErrorAction SilentlyContinue).Source
+          if ($runtime) {
+            Get-ChildItem $runtime -Filter *.dll | Sort-Object Length -Descending |
+              Format-Table Name, @{ n = 'KB'; e = { [int]($_.Length / 1KB) } } -AutoSize
+          }
+      # Not required to pass: it tells whether the ARM64 build can come from this x64 runner.
+      - name: Try an ARM64 build
+        timeout-minutes: 12
+        continue-on-error: true
+        run: swift build -c release --product lean-sheets-mcp --triple aarch64-unknown-windows-msvc
