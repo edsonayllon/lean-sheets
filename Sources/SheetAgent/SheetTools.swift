@@ -262,9 +262,22 @@ public enum SheetTools {
         case .csv: data = file.book.csvData(sheet: 0)
         }
         do { try data.write(to: url, options: .atomic) } catch {
-            throw Failure("\(file.name) couldn't be saved (\(error.localizedDescription)). The file is unchanged.")
+            throw Failure(saveFailure(file.name, error))
         }
     }
+
+    /// What a failed save says. On Windows a file that another program has open (Excel keeps every file it
+    /// shows open) can't be replaced, which is by far the likeliest reason, so it says so.
+    static func saveFailure(_ name: String, _ error: Error, windows: Bool = SheetTools.onWindows) -> String {
+        let base = "\(name) couldn't be saved (\(error.localizedDescription)). The file is unchanged."
+        return windows ? base + " If it's open in another program, such as Excel, close it there and try again." : base
+    }
+
+    #if os(Windows)
+    static let onWindows = true
+    #else
+    static let onWindows = false
+    #endif
 
     /// The sheet an argument names: by name (case ignored), or by number from 1. No argument is the first sheet.
     static func sheetIndex(_ argument: JSON?, in book: Workbook) throws -> Int {

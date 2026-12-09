@@ -265,4 +265,14 @@ final class ReviewFix3Tests: XCTestCase {
         wait(for: [opened], timeout: 60)
         XCTAssertTrue(live)
     }
+
+    func testADeepChainOnThisThreadStaysInsideItsStack() {
+        // On Windows the main thread's stack is often 1 MB, not the Mac's 8 MB, and the Windows app evaluates on
+        // its UI thread. A 5,000-row running total, each row inside the next, has to come out without
+        // running off the end of it.
+        let rows = [["1"]] + (1..<5000).map { ["=A\($0)+1"] }
+        let w = Workbook(sheets: [Sheet(name: "Sheet1", rows: rows)], format: .csv(CSVFormat()))
+        XCTAssertEqual(w.value(sheet: 0, CellAddress(row: 4999, col: 0)), .number(5000))
+        XCTAssertGreaterThan(Workbook.stackBudget(), 0)
+    }
 }

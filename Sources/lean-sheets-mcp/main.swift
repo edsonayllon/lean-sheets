@@ -7,9 +7,11 @@ if CommandLine.arguments.contains("--version") {
     print("\(MCPServer.name) \(MCPServer.version)")
     exit(0)
 }
-setvbuf(stdout, nil, _IOLBF, 0)
+// Replies are written straight to the handle, unbuffered, so each one reaches the client as soon as it's made.
+// That also keeps Windows' text mode out of it: a line ends in "\n" there too, not "\r\n". Reading goes through
+// `readLine`, which takes either ending.
+let output = FileHandle.standardOutput
 while let line = readLine(strippingNewline: true) {
     guard !line.trimmingCharacters(in: .whitespaces).isEmpty, let reply = MCPServer.handle(line: line) else { continue }
-    print(reply)
-    fflush(stdout)
+    output.write(Data((reply + "\n").utf8))
 }

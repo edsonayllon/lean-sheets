@@ -1,0 +1,15 @@
+# Windows checkouts (core.autocrlf=true on GitHub's Windows runners) mustn't turn line endings in sources and
+# scripts into CRLF, and spreadsheet files are bytes the tests compare exactly.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.sln text eol=crlf
+*.xlsx binary
+*.xls binary
+*.ods binary
+*.csv binary
+*.tsv binary
+*.icns binary
+*.png binary
+*.ico binary

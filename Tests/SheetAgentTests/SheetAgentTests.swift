@@ -369,4 +369,13 @@ final class SheetAgentTests: XCTestCase {
         let line = MCPServer.handle(line: #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_range","arguments":{"path":"\#(path)"}}}"#)
         XCTAssertEqual(line?.contains("\n"), false)
     }
+
+    func testAFailedSaveOnWindowsPointsAtTheProgramHoldingTheFile() {
+        let error = CocoaError(.fileWriteNoPermission)
+        let mac = SheetTools.saveFailure("Orders.xlsx", error, windows: false)
+        let windows = SheetTools.saveFailure("Orders.xlsx", error, windows: true)
+        XCTAssertTrue(mac.hasSuffix("The file is unchanged."))
+        XCTAssertTrue(windows.hasPrefix(mac))
+        XCTAssertTrue(windows.contains("such as Excel, close it there"))
+    }
 }

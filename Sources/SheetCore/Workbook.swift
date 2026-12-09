@@ -1,4 +1,7 @@
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 
 /// What an .xlsx cell looked like in the file, so an unedited cell is written back exactly as it was read.
 struct XLSXCell: Equatable {
@@ -231,6 +234,20 @@ public final class Workbook: FormulaHost {
     static let maxStack = (main: 4 << 20, background: 192 << 10)
     private var stackStart: UInt = 0
     private var stackLimit: UInt = 0
+
+    /// How much stack an evaluation may use on this thread. On Windows a thread's stack is often 1 MB, the main
+    /// thread's included (and a .NET app's UI thread), so there it's read from the thread itself: three eighths
+    /// of it, which leaves room for whatever called in. Elsewhere it's the sizes above.
+    static func stackBudget() -> UInt {
+        #if os(Windows)
+        var low: ULONG_PTR = 0, high: ULONG_PTR = 0
+        GetCurrentThreadStackLimits(&low, &high)
+        let size = high > low ? UInt(high - low) : UInt(1 << 20)
+        return Swift.min(UInt(maxStack.main), Swift.max(UInt(64 << 10), size / 8 * 3))
+        #else
+        return UInt(Thread.isMainThread ? maxStack.main : maxStack.background)
+        #endif
+    }
 
     /// Roughly where the stack is now (the address of a local).
     @inline(never)
@@ -1130,7 +1147,7 @@ public final class Workbook: FormulaHost {
         settleSpills()
         driving = true
         stackStart = stackHere()
-        stackLimit = UInt(Thread.isMainThread ? Self.maxStack.main : Self.maxStack.background)
+        stackLimit = Self.stackBudget()
         defer { driving = false; tooDeep = nil }
         var pending = [key]
         while let k = pending.last {

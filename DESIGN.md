@@ -77,7 +77,8 @@ The fruit of the Spirit describes how it behaves.
   ask the assistant something, and it asks first.
 - **Patience and gentleness.** It asks before a real loss, such as when saving a multi-sheet workbook as CSV, and at
   no other time. Messages blame the app, never the person.
-- **Self-control.** No dependencies beyond the system's zlib. The whole app is under 3 MB.
+- **Self-control.** No dependencies beyond the system's zlib. The whole app is under 3 MB. Windows has no system
+  zlib, so the Windows build compiles zlib's own sources (`Sources/CZlibWindows`, unchanged from zlib 1.3.1).
 
 ## Light
 
