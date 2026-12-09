@@ -177,41 +177,7 @@ final class AssistantController {
     }
 
     /// A tool call in a few words, as the website's replay shows it: `write_cells D2 = 8`.
-    static func chip(_ call: AssistantToolCall) -> String {
-        let input = call.input
-        func short(_ text: String) -> String { text.count > 24 ? String(text.prefix(23)) + "…" : text }
-        var detail = ""
-        switch call.name {
-        case "read_range":
-            detail = input["range"]?.string ?? input["sheet"]?.string ?? ""
-        case "find":
-            detail = input["query"]?.string.map { "\"\(short($0))\"" } ?? ""
-        case "write_cells":
-            let cells = input["cells"]?.object ?? [:]
-            let rows = input["rows"]?.array ?? []
-            if rows.isEmpty, cells.count == 1, let (key, value) = cells.first {
-                let typed: String
-                switch value {
-                case .string(let s): typed = s.isEmpty ? "(empty)" : s
-                case .number(let n): typed = Int64(exactly: n).map(String.init) ?? String(n)
-                case .bool(let b): typed = b ? "TRUE" : "FALSE"
-                default: typed = "(empty)"
-                }
-                detail = "\(key) = \(short(typed))"
-            } else {
-                let count = cells.count + rows.reduce(0) { $0 + ($1.array?.count ?? 0) }
-                detail = "\(count) cells"
-            }
-        case "insert", "delete":
-            let count = input["count"]?.number.map { Int($0) } ?? 1
-            if let row = input["row"]?.number { detail = count > 1 ? "\(count) rows at \(Int(row))" : "row \(Int(row))" }
-            else if let column = input["column"]?.string { detail = count > 1 ? "\(count) columns at \(column)" : "column \(column)" }
-        case "sort":
-            detail = input["column"]?.string.map { "by \($0)" } ?? ""
-        default: break
-        }
-        return detail.isEmpty ? call.name : "\(call.name) \(detail)"
-    }
+    static func chip(_ call: AssistantToolCall) -> String { call.chip }
 
     // MARK: When it goes wrong
 
@@ -228,38 +194,18 @@ final class AssistantController {
 
     private func show(_ failure: AssistantFailure) {
         let again: [(title: String, run: () -> Void)] = session.canResume ? [("Try Again", { [weak self] in self?.start(nil) })] : []
-        switch failure {
-        case .offline:
-            panel.addNotice("There's no connection to the assistant. Your question is kept." + whatStays, actions: again)
-        case .invalidResponse:
-            panel.addNotice("The assistant's answer couldn't be read. Try asking again." + whatStays)
-        case .server(let code, _):
-            switch code {
-            case "no_questions":
-                offerPacks(session.left?.paid == 0 ? "Your free questions are used up. Your question is kept, and is answered as soon as there are more."
-                                                   : "You're out of questions. Your question is kept, and is answered as soon as there are more.")
-            case "busy":
-                panel.addNotice("The assistant is busy. Try again in a moment." + whatStays, actions: again)
-            case "failed":
-                panel.addNotice("Something went wrong on the assistant's side." + whatStays, actions: again)
-            case "daily_limit":
-                panel.addNotice("That's all for today. The assistant is back tomorrow." + whatStays)
-            case "too_many_steps":
-                panel.addNotice("That took more steps than one question allows. Ask for it in smaller parts." + whatStays)
-            case "too_long":
-                panel.addNotice("The answer was too long to send. Ask for less at once." + whatStays)
-            case "refused":
-                panel.addNotice("The assistant can't help with that." + notCounted + whatStays)
-            case "unverified":
-                panel.addNotice("This copy of Lean Sheets couldn't be confirmed with the App Store, so the assistant can't answer from it. Signing in to the App Store and asking again usually fixes it.")
-            case "unavailable":
-                panel.addNotice("The assistant is switched off for now." + notCounted + whatStays)
-            case "too_much":
-                panel.addNotice("That question read more of the sheet than one question can carry. Ask about a smaller part of it." + whatStays)
-            default:
-                panel.addNotice("Lean Sheets couldn't send that question." + notCounted + " Asking about a smaller part of the sheet may help." + whatStays)
-            }
+        if case .server("no_questions", _) = failure {
+            return offerPacks(failure.message(store: "the App Store", wrote: wrote, notCounted: false, paidLeft: session.left?.paid))
         }
+        let message = failure.message(store: "the App Store", wrote: wrote, notCounted: !notCounted.isEmpty, paidLeft: session.left?.paid)
+        // Only the failures that pass can be tried again from where they stopped.
+        let retry: Bool
+        switch failure {
+        case .offline: retry = true
+        case .server(let code, _): retry = ["busy", "failed"].contains(code)
+        case .invalidResponse: retry = false
+        }
+        panel.addNotice(message, actions: retry ? again : [])
     }
 
     // MARK: Questions left, and more of them

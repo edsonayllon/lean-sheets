@@ -98,7 +98,7 @@ public enum Bridge {
             doc.saved(kind: kind, name: name, reload: book)
             return .object(info(doc))
         }
-        let changed = doc.reloaded(book)
+        guard let changed = doc.reloaded(book) else { return error("The document has unsaved changes, so the file wasn't read again.") }
         var out = info(doc)
         out["changed"] = .array(changed.map { .string($0.description) })
         return .object(out)
@@ -149,6 +149,10 @@ public enum Bridge {
         let book = doc.workbook
         switch method {
         case "info":
+            return .object(info(doc))
+
+        case "markUnsaved":
+            doc.markUnsaved()
             return .object(info(doc))
 
         case "setSheet":
@@ -288,6 +292,10 @@ public enum Bridge {
             let area = p["cells"]?.bool == false ? book.used(sheet: s, selection) : selection
             return ["figures": .array(book.statusFigures(sheet: s, selection: area).map { [.string($0.label), .string($0.value)] })]
 
+        case "refusal":
+            let refusal = Workbook.refusal(try range(p, "range"))
+            return ["title": .string(refusal.title), "message": .string(refusal.detail)]
+
         case "font":
             let s = try sheet(p, book)
             let a = try cell(p, "cell")
@@ -325,7 +333,8 @@ public enum Bridge {
             let s = try sheet(p, book)
             let column = try int(p, "column", in: 0..<maxCols)
             let width = p["width"]?.number
-            if let width, !(0...255).contains(width) { throw Refusal(message: "A column is from 0 to 255 characters wide") }
+            // In points at 100% (the XLSX reader and writer convert Excel's character widths).
+            if let width, !(0...4000).contains(width) { throw Refusal(message: "A column is from 0 to 4000 points wide") }
             doc.perform("Column Width", sheet: s) { $0.setColumnWidth(sheet: s, column: column, width: width) }
             return edited(doc, s, nil)
 
@@ -517,6 +526,12 @@ extension Bridge {
             // The request couldn't be sent: the connection is down ("offline"), or a store record couldn't be had.
             let code = p["code"]?.string ?? "offline"
             next = loop.failed(code == "offline" ? .offline : .server(code: code, left: nil))
+        case "failureMessage":
+            // What the panel says for a failure `code`, with what the question had done.
+            let code = p["code"]?.string ?? "invalid_response"
+            let failure: AssistantFailure = code == "offline" ? .offline : code == "invalid_response" ? .invalidResponse : .server(code: code, left: nil)
+            return JSON.object(["message": .string(failure.message(store: "the Microsoft Store", wrote: p["wrote"]?.bool ?? false,
+                                                                    notCounted: p["notCounted"]?.bool ?? false, paidLeft: loop.left?.paid))]).line
         case "reset": loop.reset(); next = nil
         case "abandon": loop.abandon(); next = nil
         case "stop": loop.stop(); next = nil
@@ -531,7 +546,7 @@ extension Bridge {
         case .post(let path, let body)?: out["next"] = "post"; out["path"] = .string(path); out["body"] = .string(String(decoding: body, as: UTF8.self))
         case .runTools(let calls)?:
             out["next"] = "runTools"
-            out["calls"] = .array(calls.map { ["id": .string($0.id), "name": .string($0.name), "input": $0.input] })
+            out["calls"] = .array(calls.map { ["id": .string($0.id), "name": .string($0.name), "input": $0.input, "chip": .string($0.chip)] })
         case .answered(let text)?: out["next"] = "answered"; out["text"] = .string(text)
         case .left?: out["next"] = "left"
         case .failed(let failure)?:

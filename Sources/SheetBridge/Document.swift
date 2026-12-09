@@ -79,10 +79,15 @@ public final class Document {
         }
     }
 
-    /// Another program saved over the file and it was read again. Only when nothing here is unsaved: the app
-    /// checks `isEdited` first. Returns the cells of the sheet in view that now show something else.
+    /// Shown as edited until it's saved: a draft restored after a crash isn't the file it belongs to.
+    public func markUnsaved() { savedID = -1 }
+
+    /// Another program saved over the file and it was read again. Unsaved work here is never replaced: with
+    /// edits it returns nil and changes nothing, and the file is left alone until a save. Otherwise it returns
+    /// the cells of the sheet in view that now show something else.
     @discardableResult
-    public func reloaded(_ book: Workbook) -> [CellAddress] {
+    public func reloaded(_ book: Workbook) -> [CellAddress]? {
+        guard !isEdited else { return nil }
         let before = workbook
         replace(with: book)
         return Workbook.changedCells(from: before, to: book, sheet: currentSheet)
@@ -101,7 +106,12 @@ public final class Document {
 
     private func record(_ step: Step) {
         undoStack.append(step)
-        if undoStack.count > Document.undoLevels { undoStack.removeFirst(undoStack.count - Document.undoLevels) }
+        if undoStack.count > Document.undoLevels {
+            let dropped = undoStack.prefix(undoStack.count - Document.undoLevels)
+            // The way back to what's saved is gone with them: undoing everything left can't make it clean.
+            if savedID == 0 || dropped.contains(where: { $0.id == savedID }) { savedID = -1 }
+            undoStack.removeFirst(dropped.count)
+        }
         redoStack = []
     }
 

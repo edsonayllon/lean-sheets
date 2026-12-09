@@ -20,6 +20,10 @@ let zlib: Target = .systemLibrary(
 )
 #endif
 
+/// The C interface of LeanSheetsCore.dll (Sources/SheetBridge/Exports.swift).
+let bridgeExports = ["ls_open", "ls_new", "ls_call", "ls_save", "ls_reload", "ls_saved", "ls_close",
+                     "ls_assistant_new", "ls_assistant", "ls_assistant_close", "ls_free", "ls_version"]
+
 var targets: [Target] = [
     zlib,
     .target(name: "SheetCore", dependencies: ["CZlib"], path: "Sources/SheetCore"),
@@ -31,7 +35,14 @@ var targets: [Target] = [
     .testTarget(name: "SheetAgentTests", dependencies: ["SheetAgent", "SheetCore"], path: "Tests/SheetAgentTests"),
     // The engine for apps written in other languages (the Windows app, in C#): open documents with their undo,
     // and JSON requests on them, behind a C interface. Built as LeanSheetsCore.dll on Windows.
-    .target(name: "SheetBridge", dependencies: ["SheetCore", "SheetAgent"], path: "Sources/SheetBridge"),
+    .target(
+        name: "SheetBridge",
+        dependencies: ["SheetCore", "SheetAgent"],
+        path: "Sources/SheetBridge",
+        // SwiftPM on Windows compiles a library's code for static linking, which leaves the C functions out of the
+        // DLL's export table, so they're named to the linker. The list is Exports.swift's @_cdecl names.
+        linkerSettings: [.unsafeFlags(bridgeExports.flatMap { ["-Xlinker", "/EXPORT:\($0)"] }, .when(platforms: [.windows]))]
+    ),
     .testTarget(name: "SheetBridgeTests", dependencies: ["SheetBridge", "SheetAgent", "SheetCore"], path: "Tests/SheetBridgeTests"),
 ]
 

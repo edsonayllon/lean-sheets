@@ -58,7 +58,7 @@ final class BridgeTests: XCTestCase {
         XCTAssertNotNil(call(h, ["method": "setInputs", "sheet": 0, "changes": "A1"])["error"])
         XCTAssertNotNil(call(h, ["method": "insertRows", "sheet": 0, "at": -1, "count": 1])["error"])
         XCTAssertNotNil(call(h, ["method": "insertRows", "sheet": 0, "at": 0, "count": 0])["error"])
-        XCTAssertNotNil(call(h, ["method": "setColumnWidth", "sheet": 0, "column": 0, "width": 9999])["error"])
+        XCTAssertNotNil(call(h, ["method": "setColumnWidth", "sheet": 0, "column": 0, "width": 99999])["error"])
         XCTAssertNotNil(call(h, ["method": "setFont", "sheet": 0, "range": "A1", "bold": true])["error"], "a CSV holds no fonts")
         XCTAssertNotNil(call(h, ["method": "paste", "sheet": 0, "selection": "A1", "payload": "{\"cells\":5}"])["error"] ?? .null)
         XCTAssertNotNil(Bridge.open(Data("x".utf8), kind: "docx", name: "x")["error"])
@@ -117,6 +117,29 @@ final class BridgeTests: XCTestCase {
         // Saved here, it's clean; one undo away from the save, it's edited again.
         XCTAssertEqual(Bridge.saved(h, kind: "csv", name: "Orders")["edited"], false)
         XCTAssertEqual(call(h, ["method": "undo"])["edited"], true)
+    }
+
+    func testUndoingAsFarAsTheListGoesAfterItWasTrimmedIsStillEdited() throws {
+        let h = try open("0\n")
+        let doc = try XCTUnwrap(Bridge.document(h))
+        for i in 1...(Document.undoLevels + 50) { doc.setInputs([CellAddress(row: 0, col: 0): String(i)], sheet: 0, action: "Typing") }
+        while doc.undo() != nil {}
+        XCTAssertEqual(doc.workbook.input(sheet: 0, CellAddress(row: 0, col: 0)), "50")
+        XCTAssertTrue(doc.isEdited, "the first 50 edits are still in the sheet")
+    }
+
+    func testAFileChangedElsewhereNeverReplacesUnsavedWork() throws {
+        let h = try open("1\n")
+        call(h, ["method": "setInputs", "sheet": 0, "changes": ["A1": "mine"]])
+        XCTAssertNotNil(Bridge.reload(h, data: Data("theirs\n".utf8), kind: "csv", name: "Orders", saved: false)["error"])
+        XCTAssertEqual(input(h, "A1"), "mine")
+        XCTAssertEqual(call(h, ["method": "info"])["undo"], "Typing")
+    }
+
+    func testARestoredDraftShowsAsEditedUntilSaved() throws {
+        let h = try open("1\n")
+        XCTAssertEqual(call(h, ["method": "markUnsaved"])["edited"], true)
+        XCTAssertEqual(Bridge.saved(h, kind: "csv", name: "Orders")["edited"], false)
     }
 
     func testAnUnsavedDocumentIsEditedFromTheStart() {

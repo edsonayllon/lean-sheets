@@ -68,6 +68,78 @@ public struct AssistantToolCall: Equatable {
     }
 }
 
+extension AssistantToolCall {
+    /// The call in a few words, as the panel and the website's replay show it: `write_cells D2 = 8`.
+    public var chip: String {
+        func short(_ text: String) -> String { text.count > 24 ? String(text.prefix(23)) + "…" : text }
+        var detail = ""
+        switch name {
+        case "read_range":
+            detail = input["range"]?.string ?? input["sheet"]?.string ?? ""
+        case "find":
+            detail = input["query"]?.string.map { "\"\(short($0))\"" } ?? ""
+        case "write_cells":
+            let cells = input["cells"]?.object ?? [:]
+            let rows = input["rows"]?.array ?? []
+            if rows.isEmpty, cells.count == 1, let (key, value) = cells.first {
+                let typed: String
+                switch value {
+                case .string(let s): typed = s.isEmpty ? "(empty)" : s
+                case .number(let n): typed = Int64(exactly: n).map(String.init) ?? String(n)
+                case .bool(let b): typed = b ? "TRUE" : "FALSE"
+                default: typed = "(empty)"
+                }
+                detail = "\(key) = \(short(typed))"
+            } else {
+                let count = cells.count + rows.reduce(0) { $0 + ($1.array?.count ?? 0) }
+                detail = "\(count) cells"
+            }
+        case "insert", "delete":
+            let count = input["count"]?.number.map { Int($0) } ?? 1
+            if let row = input["row"]?.number { detail = count > 1 ? "\(count) rows at \(Int(row))" : "row \(Int(row))" }
+            else if let column = input["column"]?.string { detail = count > 1 ? "\(count) columns at \(column)" : "column \(column)" }
+        case "sort":
+            detail = input["column"]?.string.map { "by \($0)" } ?? ""
+        default: break
+        }
+        return detail.isEmpty ? name : "\(name) \(detail)"
+    }
+}
+
+extension AssistantFailure {
+    /// What the panel says when a question stops. `store` names where this copy came from ("the App Store",
+    /// "the Microsoft Store"); `wrote` adds that what was already changed stays and can be undone; `notCounted`
+    /// adds that the question wasn't counted, when that's known. Nil for running out of questions, which the
+    /// panel answers by offering packs.
+    public func message(store: String, wrote: Bool, notCounted: Bool, paidLeft: Int?) -> String {
+        let stays = wrote ? " What it had already changed is still in the sheet, and Undo takes it back." : ""
+        let counted = notCounted ? " The question wasn't counted." : ""
+        switch self {
+        case .offline:
+            return "There's no connection to the assistant. Your question is kept." + stays
+        case .invalidResponse:
+            return "The assistant's answer couldn't be read. Try asking again." + stays
+        case .server(let code, _):
+            switch code {
+            case "no_questions":
+                return paidLeft == 0 ? "Your free questions are used up. Your question is kept, and is answered as soon as there are more."
+                                     : "You're out of questions. Your question is kept, and is answered as soon as there are more."
+            case "busy": return "The assistant is busy. Try again in a moment." + stays
+            case "failed": return "Something went wrong on the assistant's side." + stays
+            case "daily_limit": return "That's all for today. The assistant is back tomorrow." + stays
+            case "too_many_steps": return "That took more steps than one question allows. Ask for it in smaller parts." + stays
+            case "too_long": return "The answer was too long to send. Ask for less at once." + stays
+            case "refused": return "The assistant can't help with that." + counted + stays
+            case "unverified":
+                return "This copy of Lean Sheets couldn't be confirmed with \(store), so the assistant can't answer from it. Signing in to \(store) and asking again usually fixes it."
+            case "unavailable": return "The assistant is switched off for now." + counted + stays
+            case "too_much": return "That question read more of the sheet than one question can carry. Ask about a smaller part of it." + stays
+            default: return "Lean Sheets couldn't send that question." + counted + " Asking about a smaller part of the sheet may help." + stays
+            }
+        }
+    }
+}
+
 /// The messages that go over the wire, built and read as text.
 enum AssistantWire {
     /// What one tool's answer may weigh in the conversation. A model reads all of it on every later step, and a
