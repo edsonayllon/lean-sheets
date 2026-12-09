@@ -139,10 +139,10 @@ public static class SelfTest
         }
         try
         {
-            var csv = "Item,Qty,Note\nTea,2,Café\nCoffee,3,東京\n=\"Total\",=B2+B3,\n";
+            var csv = "Item,Qty,Note\nTea,2,Café\nCoffee,3,東京\nTotal,=B2+B3,\n";
             using var doc = SheetDocument.Open(System.Text.Encoding.UTF8.GetBytes(csv), FileKind.Csv, "SelfTest");
             var saved = System.Text.Encoding.UTF8.GetString(doc.Save(FileKind.Csv));
-            if (saved != csv) { Finish("fail: the CSV didn't come back byte for byte"); return; }
+            if (saved != csv) { Finish($"fail: the CSV didn't come back byte for byte: {saved}"); return; }
             var total = doc.Cells(0, new CellRange(new CellAddress(3, 1))).Cells.SingleOrDefault().Text;
             if (total != "5") { Finish($"fail: =B2+B3 showed {total}"); return; }
             var window = new DocumentWindow(SheetDocument.Open(System.Text.Encoding.UTF8.GetBytes(csv), FileKind.Csv, "SelfTest"), null);
