@@ -206,8 +206,9 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         // One alert at a time: every key pressed on such a cell asks again.
         guard let window, window.attachedSheet == nil else { return }
         let alert = NSAlert()
-        alert.messageText = "You can't change part of an array formula."
-        alert.informativeText = "Cells \(range.description) hold one array formula. Clear, cut, paste over or delete all of them at once, or edit the formula in \(range.start.description)."
+        let refusal = Workbook.refusal(range)
+        alert.messageText = refusal.title
+        alert.informativeText = refusal.detail
         alert.addButton(withTitle: "OK")
         alert.beginSheetModal(for: window)
     }
@@ -385,19 +386,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             self.sheetDocument?.perform("Replace All", sheet: self.sheetIndex) { book in
                 count = book.replaceAll(sheet: self.sheetIndex, find.stringValue, with: replace.stringValue)
             }
-            let status: String
-            if count > 0 {
-                status = "Replaced in \(count) cell\(count == 1 ? "" : "s")"
-            } else {
-                let matches = self.workbook.allMatches(sheet: self.sheetIndex, find.stringValue)
-                if matches.isEmpty {
-                    status = "No cells contain “\(find.stringValue)”"
-                } else if matches.allSatisfy({ self.workbook.isFormula(sheet: self.sheetIndex, $0) }) {
-                    status = "Only formulas contain “\(find.stringValue)”, and Replace All leaves formulas alone"
-                } else {
-                    status = "Nothing changed"
-                }
-            }
+            let status = self.workbook.replaceAllStatus(sheet: self.sheetIndex, find.stringValue, replaced: count)
             self.content.bottomBar.setStatus(status)
         }
     }
@@ -410,32 +399,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             content.bottomBar.setStatus(n == 0 ? "No matches" : "\(n) match\(n == 1 ? "" : "es")")
             return
         }
-        let s = grid.usedSelection
-        if !s.isSingle && s.rowCount * s.colCount <= 2_000_000 {
-            var sum = 0.0, count = 0, filled = 0
-            var lo = Double.infinity, hi = -Double.infinity
-            for r in s.rows {
-                for c in s.cols {
-                    let a = CellAddress(row: r, col: c)
-                    if workbook.input(sheet: sheetIndex, a).isEmpty && workbook.spilledValue(sheet: sheetIndex, a) == nil { continue }
-                    filled += 1
-                    if case .number(let n) = workbook.value(sheet: sheetIndex, a) {
-                        sum += n; count += 1; lo = min(lo, n); hi = max(hi, n)
-                    }
-                }
-            }
-            func f(_ n: Double) -> String { NumberFormat.format(n, code: abs(n) >= 1e15 ? "0.00E+00" : "#,##0.##########") }
-            if count > 0 {
-                content.bottomBar.setFigures([("Sum", f(sum)), ("Average", f(sum / Double(count))), ("Min", f(lo)), ("Max", f(hi)),
-                                              ("Count", String(filled))])
-            } else {
-                content.bottomBar.setStatus(filled == 0 ? "Empty" : "Count \(filled)")
-            }
-            return
-        }
-        let used = workbook.usedSize(sheet: sheetIndex)
-        let rows = NumberFormat.format(Double(used.rows), code: "#,##0"), cols = NumberFormat.format(Double(used.cols), code: "#,##0")
-        content.bottomBar.setStatus(used.rows == 0 ? "Empty sheet" : "\(rows) row\(used.rows == 1 ? "" : "s") × \(cols) column\(used.cols == 1 ? "" : "s")")
+        content.bottomBar.setFigures(workbook.statusFigures(sheet: sheetIndex, selection: grid.usedSelection))
     }
 
     // MARK: Table actions
@@ -492,15 +456,9 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     /// Sorts whole rows by the selected column. A title row stays on top.
     private func sort(ascending: Bool) {
         if grid.isEditing { grid.commitEditing() }
-        let s = grid.usedSelection
-        let used = workbook.usedSize(sheet: sheetIndex)
-        var rows: Range<Int>
-        if grid.selectionMode == .cells && s.rowCount > 1 {
-            rows = s.start.row..<(s.end.row + 1)
-        } else {
-            rows = (workbook.hasHeaderRow(sheet: sheetIndex) ? 1 : 0)..<used.rows
+        guard let rows = workbook.rowsToSort(sheet: sheetIndex, selection: grid.usedSelection, selectingCells: grid.selectionMode == .cells) else {
+            NSSound.beep(); return
         }
-        guard rows.count > 1 else { NSSound.beep(); return }
         let column = grid.active.col
         guard sheetDocument?.attempt("Sort", sheet: sheetIndex, {
             $0.sortRows(sheet: sheetIndex, rows: rows, by: column, ascending: ascending)

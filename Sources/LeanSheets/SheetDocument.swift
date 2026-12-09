@@ -19,6 +19,17 @@ enum FileTypes {
         if let t = UTType(typeName), t.conforms(to: .tabSeparatedText) { return tsv }
         return csv
     }
+
+    /// The engine's name for the kind.
+    static func fileKind(of typeName: String, url: URL?) -> FileKind {
+        switch kind(of: typeName, url: url) {
+        case ods: return .ods
+        case xls: return .xls
+        case xlsx: return .xlsx
+        case tsv: return .tsv
+        default: return .csv
+        }
+    }
 }
 
 /// One open spreadsheet file. Undo, the edited dot, Save As with a format menu, Open Recent and crash recovery
@@ -53,7 +64,7 @@ final class SheetDocument: NSDocument {
     /// yet, so Save asks where to put the .xlsx, and the original is never written to. The person is told
     /// once, in the window, what came across and what didn't.
     private func becomeConvertedCopy(of original: URL, in window: NSWindow?) {
-        let old = FileTypes.kind(of: "", url: original) == FileTypes.xls
+        let kind = FileTypes.fileKind(of: "", url: original)
         fileURL = nil
         fileType = FileTypes.xlsx
         fileModificationDate = nil
@@ -62,7 +73,7 @@ final class SheetDocument: NSDocument {
         guard let window else { return }
         let alert = NSAlert()
         alert.messageText = "Opened as a copy"
-        alert.informativeText = "\(original.lastPathComponent) is \(old ? "an old Excel workbook" : "an OpenDocument spreadsheet"), which Lean Sheets reads but doesn't save. This is a copy of it as an Excel workbook: \(old ? "the values came across, with each formula's last result in place of the formula" : "the values and formulas came across"), and formatting and charts did not. The original file is unchanged."
+        alert.informativeText = kind.convertedMessage(fileName: original.lastPathComponent) ?? ""
         alert.addButton(withTitle: "OK")
         // Shown once the window is on screen, so it arrives as a sheet on it.
         DispatchQueue.main.async { alert.beginSheetModal(for: window) }
@@ -85,30 +96,14 @@ final class SheetDocument: NSDocument {
 
     static func workbook(from data: Data, typeName: String, url: URL?, name nameURL: URL? = nil) throws -> Workbook {
         let name = (nameURL ?? url)?.deletingPathExtension().lastPathComponent ?? "Sheet1"
-        switch FileTypes.kind(of: typeName, url: url) {
-        case FileTypes.ods, FileTypes.xls:
-            let old = FileTypes.kind(of: typeName, url: url) == FileTypes.xls
-            do {
-                return old ? try XLS.read(data) : try ODS.read(data)
-            } catch {
-                throw NSError(domain: "LeanSheets", code: 2, userInfo: [
-                    NSLocalizedDescriptionKey: "Lean Sheets couldn't open this \(old ? "workbook" : "spreadsheet").",
-                    NSLocalizedRecoverySuggestionErrorKey: "\(error)",
-                ])
-            }
-        case FileTypes.xlsx:
-            do {
-                return try Workbook.open(xlsx: data)
-            } catch {
-                throw NSError(domain: "LeanSheets", code: 1, userInfo: [
-                    NSLocalizedDescriptionKey: "Lean Sheets couldn't open this workbook.",
-                    NSLocalizedRecoverySuggestionErrorKey: "\(error)",
-                ])
-            }
-        case FileTypes.tsv:
-            return Workbook.open(csv: data, name: name, delimiter: 9)
-        default:
-            return Workbook.open(csv: data, name: name)
+        let kind = FileTypes.fileKind(of: typeName, url: url)
+        do {
+            return try Workbook.read(data, kind: kind, name: name)
+        } catch let failure as OpenFailure {
+            throw NSError(domain: "LeanSheets", code: kind.isConverted ? 2 : 1, userInfo: [
+                NSLocalizedDescriptionKey: failure.message,
+                NSLocalizedRecoverySuggestionErrorKey: failure.detail,
+            ])
         }
     }
 
@@ -119,19 +114,7 @@ final class SheetDocument: NSDocument {
     }
 
     override func data(ofType typeName: String) throws -> Data {
-        let sheet = min(currentSheet, workbook.sheets.count - 1)
-        switch FileTypes.kind(of: typeName, url: nil) {
-        case FileTypes.xlsx:
-            return try workbook.xlsxData()
-        case FileTypes.tsv:
-            var format = CSVFormat.tab
-            if case .csv(let f) = workbook.format { format = f; format.delimiter = 9 }
-            return workbook.csvData(sheet: sheet, format: format)
-        default:
-            var format = CSVFormat()
-            if case .csv(let f) = workbook.format { format = f; if f.delimiter == 9 { format.delimiter = 44 } }
-            return workbook.csvData(sheet: sheet, format: format)
-        }
+        try workbook.data(as: FileTypes.fileKind(of: typeName, url: nil), sheet: currentSheet)
     }
 
     override func save(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType,
@@ -142,8 +125,9 @@ final class SheetDocument: NSDocument {
         // CSV holds one sheet. Say so before the others are left out, instead of after.
         if changesFormat, target != FileTypes.xlsx, workbook.sheets.count > 1, let window = windowControllers.first?.window {
             let alert = NSAlert()
-            alert.messageText = "Save only “\(workbook.sheets[currentSheet].name)”?"
-            alert.informativeText = "A \(target == FileTypes.tsv ? "TSV" : "CSV") file holds one sheet, so the other \(workbook.sheets.count - 1) and any formatting won't be in it. The original workbook isn't changed."
+            let warning = workbook.singleSheetWarning(sheet: currentSheet, as: target == FileTypes.tsv ? .tsv : .csv)
+            alert.messageText = warning.title
+            alert.informativeText = warning.detail
             alert.addButton(withTitle: "Save This Sheet")
             alert.addButton(withTitle: "Cancel")
             alert.beginSheetModal(for: window) { response in
@@ -210,25 +194,8 @@ final class SheetDocument: NSDocument {
         fileModificationDate = onDisk
         undoManager?.removeAllActions()
         assisted = nil
-        onExternalChange?(SheetDocument.changedCells(from: before, to: book, sheet: currentSheet))
+        onExternalChange?(Workbook.changedCells(from: before, to: book, sheet: currentSheet))
         return true
-    }
-
-    /// The cells of a sheet that show something else in `new` than in `old`. Past 200,000 cells it isn't
-    /// worked out: the sheet is still reloaded, there's just no flash to say where.
-    static func changedCells(from old: Workbook, to new: Workbook, sheet: Int) -> [CellAddress] {
-        guard old.sheets.indices.contains(sheet), new.sheets.indices.contains(sheet) else { return [] }
-        let a = old.usedSize(sheet: sheet), b = new.usedSize(sheet: sheet)
-        let rows = max(a.rows, b.rows), cols = max(a.cols, b.cols)
-        guard rows * cols <= 200_000 else { return [] }
-        var changed: [CellAddress] = []
-        for row in 0..<rows {
-            for col in 0..<cols {
-                let cell = CellAddress(row: row, col: col)
-                if old.display(sheet: sheet, cell) != new.display(sheet: sheet, cell) { changed.append(cell) }
-            }
-        }
-        return changed
     }
 
     // MARK: Editing (every change goes through here, so it can be undone)
