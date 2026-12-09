@@ -1,10 +1,10 @@
-# Builds and tests the engine, the agent tools and lean-sheets-mcp on Windows. Run by hand (Actions > Windows):
-# Windows minutes bill at 2x, and a run is about 15-20 minutes (installing Swift alone is several), so roughly
-# 30-40 Linux-minute equivalents. Nothing here runs on a push or a pull request; the Linux "Tests" job covers
-# those.
+# Builds and tests the engine, the agent tools, the bridge and lean-sheets-mcp on Windows, on x64 and on ARM64,
+# and builds LeanSheetsCore.dll, the engine the Windows app loads. Run by hand (Actions > Windows). Each job is
+# about 15-20 minutes, installing Swift alone several. Windows minutes bill at 2x on a private repo; this one is
+# public, where standard runners cost nothing, but the minutes still count against the concurrency limits.
+# Nothing here runs on a push or a pull request; the Linux "Tests" job covers those.
 #
-# It also answers two questions the Windows app depends on and prints them in the log: which DLLs a build needs
-# next to it (and how big they are), and whether this x64 machine can build for ARM64 too.
+# The log lists which DLLs a build needs next to it and how big they are, and the functions the DLL exports.
 name: Windows
 
 on:
@@ -16,7 +16,18 @@ concurrency:
 
 jobs:
   test:
-    runs-on: windows-latest
+    name: test (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            arch: amd64
+          # Cross-compiling ARM64 on x64 fails in the Windows SDK's headers (WinSDK's module, Swift 6.1), so
+          # ARM64 builds on an ARM64 machine.
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
@@ -27,15 +38,18 @@ jobs:
         with:
           swift-version: swift-6.1-release
           swift-build: 6.1-RELEASE
+          build_arch: ${{ matrix.arch }}
       - name: Build
         timeout-minutes: 12
         run: swift build
       - name: Test
         timeout-minutes: 10
         run: swift test
-      - name: Release build of lean-sheets-mcp
-        timeout-minutes: 12
-        run: swift build -c release --product lean-sheets-mcp
+      - name: Release build of lean-sheets-mcp and LeanSheetsCore.dll
+        timeout-minutes: 15
+        run: |
+          swift build -c release --product lean-sheets-mcp
+          swift build -c release --product LeanSheetsCore
       - name: Answer it a message
         timeout-minutes: 2
         shell: pwsh
@@ -44,21 +58,40 @@ jobs:
           $reply = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | & "$bin\lean-sheets-mcp.exe"
           Write-Output $reply
           if ($reply -notmatch '"id":1') { throw "lean-sheets-mcp didn't answer" }
-      - name: What a build needs beside it
+      - name: What a build needs beside it, and what the DLL offers
         timeout-minutes: 3
         shell: pwsh
         run: |
           $bin = swift build -c release --show-bin-path
+          Get-ChildItem $bin -Filter *.dll | Format-Table Name, Length -AutoSize
           $dumpbin = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
-            Where-Object FullName -match 'Hostx64\\x64' | Select-Object -First 1
-          if ($dumpbin) { & $dumpbin.FullName /dependents "$bin\lean-sheets-mcp.exe" }
+            Select-Object -First 1
+          if ($dumpbin) {
+            & $dumpbin.FullName /dependents "$bin\lean-sheets-mcp.exe"
+            & $dumpbin.FullName /dependents "$bin\LeanSheetsCore.dll"
+            $exports = & $dumpbin.FullName /exports "$bin\LeanSheetsCore.dll"
+            $exports | Select-String ' ls_'
+            foreach ($name in 'ls_open', 'ls_call', 'ls_save', 'ls_free', 'ls_assistant') {
+              if (-not ($exports | Select-String " $name$")) { throw "LeanSheetsCore.dll doesn't export $name" }
+            }
+          }
           $runtime = Split-Path (Get-Command swiftCore.dll -ErrorAction SilentlyContinue).Source
           if ($runtime) {
             Get-ChildItem $runtime -Filter *.dll | Sort-Object Length -Descending |
               Format-Table Name, @{ n = 'KB'; e = { [int]($_.Length / 1KB) } } -AutoSize
           }
-      # Not required to pass: it tells whether the ARM64 build can come from this x64 runner.
-      - name: Try an ARM64 build
-        timeout-minutes: 12
-        continue-on-error: true
-        run: swift build -c release --product lean-sheets-mcp --triple aarch64-unknown-windows-msvc
+      - name: Gather the build
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $bin = swift build -c release --show-bin-path
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item "$bin\lean-sheets-mcp.exe", "$bin\LeanSheetsCore.dll" out
+          if (Test-Path "$bin\LeanSheetsCore.lib") { Copy-Item "$bin\LeanSheetsCore.lib" out }
+      - name: Keep the build
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: lean-sheets-windows-${{ matrix.arch }}
+          retention-days: 7
+          path: out
