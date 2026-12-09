@@ -1,27 +1,22 @@
 # Builds Lean Sheets for Windows for a release and attaches it: a zip per architecture (the unpackaged app with
-# lean-sheets-mcp.exe beside it), plus the MSIX for the Microsoft Store as a workflow artifact. Run by hand
-# (Actions > Build Windows app) after a release is tagged. Each job is about 30-40 minutes; Windows minutes bill
+# lean-sheets-mcp.exe beside it), plus the MSIX for the Microsoft Store as a workflow artifact. The Release
+# workflow calls this after it tags a new version on the release branch; nothing runs it on main. Each job is about 30-40 minutes; Windows minutes bill
 # at 2x on a private repo, and this repo is public, where standard runners cost nothing.
 name: Build Windows app
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       tag:
         description: Release tag to build and attach to (for example v1.0.0)
         required: true
+        type: string
 
 permissions:
   contents: write
 
-concurrency:
-  group: build-windows-${{ inputs.tag }}
-  cancel-in-progress: true
-
 jobs:
   build:
-    # Never run from main: runs from main used up the Actions minutes in October. Start it from another branch or a tag.
-    if: github.ref != 'refs/heads/main'
     name: build (${{ matrix.platform }})
     strategy:
       fail-fast: false

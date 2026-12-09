@@ -1,14 +1,15 @@
 # Builds and tests the engine, the agent tools, the bridge and lean-sheets-mcp on Windows, on x64 and on ARM64,
 # then builds the Windows app (WinUI 3 over LeanSheetsCore.dll) and starts it once to check it loads the engine and
-# draws. Run by hand (Actions > Windows). Each job is about 25-35 minutes (installing Swift alone is several), so a
+# draws. Runs on pushes to the release branch only; nothing runs it on main or by hand. Each job is about 25-35 minutes (installing Swift alone is several), so a
 # run is roughly 60 runner-minutes. Windows minutes bill at 2x on a private repo; this repo is public, where
-# standard runners cost nothing. Nothing here runs on a push or a pull request; the Linux "Tests" job covers those.
+# standard runners cost nothing. Pull requests are covered by the Linux "Tests" job.
 #
 # The log lists which DLLs a build needs next to it and how big they are, and the functions the DLL exports.
 name: Windows
 
 on:
-  workflow_dispatch:
+  push:
+    branches: [release]
 
 concurrency:
   group: windows-${{ github.ref }}
@@ -16,8 +17,6 @@ concurrency:
 
 jobs:
   test:
-    # Never run from main: runs from main used up the Actions minutes in October. Start it from another branch or a tag.
-    if: github.ref != 'refs/heads/main'
     name: test (${{ matrix.arch }})
     strategy:
       fail-fast: false

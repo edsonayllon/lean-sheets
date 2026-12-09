@@ -285,8 +285,8 @@ checking in Excel or another reader.
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, ...). Pull requests run
 the engine's tests on Linux; the app's tests need a Mac, so run them before a release. Merging into the `release` branch tags a version and writes release notes with
-[semantic-release](https://semantic-release.gitbook.io). The Mac build for a release is attached by running the
-**Build Mac app** workflow by hand, and the Windows builds by running **Build Windows app**.
+[semantic-release](https://semantic-release.gitbook.io). The Release workflow then builds the Mac
+and Windows apps for the new version and attaches them. No workflow runs on main.
 
 ## License
 

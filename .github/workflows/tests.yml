@@ -1,12 +1,15 @@
-# Runs the engine's tests on Linux for every pull request (about 3-5 Linux minutes per run).
+# Runs the engine's tests on Linux for pull requests into main and for pushes to release (about 3-5 Linux minutes
+# per run). Nothing runs on main: the main-to-release pull request doesn't start it, and it can't be run by hand.
 # The Mac app itself isn't built here; macOS runners cost 10x, so that's the hand-run "Build Mac app" workflow.
 # The app's own tests (Tests/LeanSheetsTests) need AppKit, so they aren't in the package on Linux: run
 # `swift test` on a Mac for those.
 name: Tests
 
 on:
+  push:
+    branches: [release]
   pull_request:
-  workflow_dispatch:
+    branches: [main]
 
 concurrency:
   group: tests-${{ github.event.pull_request.number || github.ref }}
@@ -14,8 +17,6 @@ concurrency:
 
 jobs:
   test:
-    # Never run from main: runs from main used up the Actions minutes in October. Start it from another branch or a tag.
-    if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container: swift:6.1-noble
