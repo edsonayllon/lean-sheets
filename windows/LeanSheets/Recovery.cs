@@ -12,7 +12,8 @@ namespace LeanSheets;
 /// </summary>
 public sealed class Recovery
 {
-    public sealed record Note(string Draft, string? Original, string Name, FileKind Kind, DateTime Saved);
+    /// <summary>A draft, the file it belongs to, and the process keeping it (a running one's drafts aren't left over).</summary>
+    public sealed record Note(string Draft, string? Original, string Name, FileKind Kind, DateTime Saved, int Process = 0);
 
     public static string Folder => Path.Combine(Settings.Folder, "Recovery");
 
@@ -29,7 +30,7 @@ public sealed class Recovery
             Directory.CreateDirectory(Folder);
             var kind = doc.Info.Kind;
             Files.WriteAtomically(DraftPath(kind), doc.Save(kind));
-            var note = new Note(DraftPath(kind), original, doc.Info.Name, kind, DateTime.Now);
+            var note = new Note(DraftPath(kind), original, doc.Info.Name, kind, DateTime.Now, Environment.ProcessId);
             File.WriteAllText(NotePath, JsonSerializer.Serialize(note));
         }
         catch (Exception error)
@@ -53,8 +54,11 @@ public sealed class Recovery
         {
             try
             {
-                if (JsonSerializer.Deserialize<Note>(File.ReadAllText(file)) is { } note && File.Exists(note.Draft)) notes.Add(note);
-                else TryDelete(file);
+                if (JsonSerializer.Deserialize<Note>(File.ReadAllText(file)) is not { } note || !File.Exists(note.Draft)) { TryDelete(file); continue; }
+                // Kept by a Lean Sheets that's still running (one started apart from the others, as the self-test is):
+                // its document is open, not lost.
+                if (note.Process != Environment.ProcessId && IsRunningLeanSheets(note.Process)) continue;
+                notes.Add(note);
             }
             catch (Exception)
             {
@@ -62,6 +66,24 @@ public sealed class Recovery
             }
         }
         return notes.OrderByDescending(n => n.Saved).ToList();
+    }
+
+    private static bool IsRunningLeanSheets(int id)
+    {
+        if (id <= 0) return false;
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(id);
+            return !process.HasExited && process.ProcessName.Equals("LeanSheets", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (ArgumentException)
+        {
+            return false; // no such process
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     public static void Discard(Note note)

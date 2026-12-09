@@ -19,13 +19,17 @@ param(
     [int] $Timeout = 600,
     [string] $Version = '0.0.0',
     [switch] $SelfTest,
-    [switch] $Msix
+    [switch] $Msix,
+    # Only the MSIX, from an engine and runtime this script already gathered (a release's second step).
+    [switch] $MsixOnly
 )
+if ($MsixOnly) { $Msix = $true }
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $rid = if ($Platform -eq 'ARM64') { 'win-arm64' } else { 'win-x64' }
 $native = Join-Path $PSScriptRoot "native\$Platform"
 $out = Join-Path $root "build\windows\$Platform"
+$project = Join-Path $PSScriptRoot 'LeanSheets\LeanSheets.csproj'
 
 function Invoke-Capped([string] $File, [string[]] $Arguments, [string] $WorkingDirectory = $root) {
     Write-Host "> $File $($Arguments -join ' ')"
@@ -40,6 +44,7 @@ function Invoke-Capped([string] $File, [string[]] $Arguments, [string] $WorkingD
 }
 
 # 1. The engine.
+if (-not $MsixOnly) {
 Invoke-Capped swift @('build', '-c', 'release', '--product', 'LeanSheetsCore')
 Invoke-Capped swift @('build', '-c', 'release', '--product', 'lean-sheets-mcp')
 $bin = (& swift build -c release --show-bin-path).Trim()
@@ -97,7 +102,6 @@ Write-Host ("Engine and Swift runtime: {0} files, {1:N1} MB" -f (Get-ChildItem $
 
 # 3. The app.
 Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
-$project = Join-Path $PSScriptRoot 'LeanSheets\LeanSheets.csproj'
 Invoke-Capped dotnet @('publish', $project, '-c', $Configuration, "-p:Platform=$Platform", '-r', $rid, '--self-contained',
     "-p:Version=$Version", '-o', $out)
 Copy-Item (Join-Path $bin 'lean-sheets-mcp.exe') $out
@@ -120,6 +124,8 @@ if ($SelfTest) {
     Write-Host "Self-test: $said"
     if (-not $said.StartsWith('ok')) { exit 1 }
 }
+
+} # not -MsixOnly
 
 if ($Msix) {
     # The Store signs what's uploaded, so the package isn't signed here. Its version is the release's, with a

@@ -12,10 +12,18 @@ public static class Documents
     /// <summary>The window most recently opened, for system UI that needs one (the Store's purchase sheet).</summary>
     public static DocumentWindow? Front => Windows.LastOrDefault();
 
-    /// <summary>At launch: the files asked for, or a new sheet, after offering back any work a crash left.</summary>
-    public static void Start(string[] paths)
+    /// <summary>
+    /// At launch: the files asked for, or a new sheet, after offering back any work a crash left. A launch handed
+    /// over by a second copy opens its files here, or brings a window forward when it names none.
+    /// </summary>
+    public static void Start(string[] paths, bool handedOver = false)
     {
         foreach (var path in paths) Open(path);
+        if (handedOver)
+        {
+            if (paths.Length == 0) (Front ?? New()).Activate();
+            return;
+        }
         if (Windows.Count == 0) New();
         var left = Recovery.Left();
         if (left.Count > 0 && Windows.FirstOrDefault() is { } first) _ = OfferRecoveryAsync(first, left);
@@ -147,10 +155,24 @@ public static class SelfTest
             if (total != "5") { Finish($"fail: =B2+B3 showed {total}"); return; }
             var window = new DocumentWindow(SheetDocument.Open(System.Text.Encoding.UTF8.GetBytes(csv), FileKind.Csv, "SelfTest"), null);
             window.Activate();
+            // Passes only once the window is up and its grid has drawn cells from the engine; gives up after 20 s.
+            var started = DateTime.UtcNow;
             var timer = window.DispatcherQueue.CreateTimer();
-            timer.Interval = TimeSpan.FromSeconds(3);
-            timer.IsRepeating = false;
-            timer.Tick += (_, _) => Finish($"ok {SheetDocument.EngineVersion} window {window.Grid.ActualWidth:0}x{window.Grid.ActualHeight:0}");
+            timer.Interval = TimeSpan.FromMilliseconds(250);
+            timer.Tick += (_, _) =>
+            {
+                var drawn = window.Grid.HasPainted && window.Grid.ActualWidth > 0 && window.Title.StartsWith("SelfTest", StringComparison.Ordinal);
+                if (drawn)
+                {
+                    timer.Stop();
+                    Finish($"ok {SheetDocument.EngineVersion} window {window.Grid.ActualWidth:0}x{window.Grid.ActualHeight:0} \"{window.Title}\"");
+                }
+                else if (DateTime.UtcNow - started > TimeSpan.FromSeconds(20))
+                {
+                    timer.Stop();
+                    Finish($"fail: the grid didn't draw (painted {window.Grid.HasPainted}, {window.Grid.ActualWidth:0}x{window.Grid.ActualHeight:0}, title \"{window.Title}\")");
+                }
+            };
             timer.Start();
         }
         catch (Exception error)

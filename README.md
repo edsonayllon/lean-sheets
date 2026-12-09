@@ -67,8 +67,10 @@ Excel Files with Lean Sheets**.
 Lean Sheets for Windows does the same things with the same engine, so a file it saves is the file the Mac app
 would save. Download `LeanSheets-<version>-windows-x64.zip` (or `-ARM64` for a Windows on Arm PC) from
 [Releases](../../releases), unzip it anywhere and run **LeanSheets.exe**; nothing needs installing. The zip isn't
-signed yet, so the first time Windows SmartScreen may ask: choose **More info › Run anyway**. Help › Open CSV and
-Excel Files with Lean Sheets opens Windows' Default apps settings.
+signed yet, so the first time Windows SmartScreen may ask: choose **More info › Run anyway**. Opening a file
+while it's running opens it in the same app. Help › Open CSV and Excel Files with Lean Sheets lists it, for your
+account only, in Open with and in Settings › Default apps, and opens that page, where Windows asks you to choose
+it (the Store's copy is listed there from the start).
 
 It's far bigger than the Mac's 3 MB, about 240 MB unzipped: it carries its own .NET, Windows App SDK and Swift
 runtimes (the Swift one with its Unicode tables), where the Mac app uses what macOS has built in. The copy from the Microsoft Store has the assistant; the zip, like a copy built yourself, uses the MCP server

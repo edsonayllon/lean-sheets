@@ -111,6 +111,9 @@ public sealed partial class SheetGrid : UserControl
     /// <summary>The document changed through the grid.</summary>
     public event Action<EditResult>? Edited;
 
+    /// <summary>Cells were fetched from the engine and drawn on a canvas with room for them (the self-test asks).</summary>
+    public bool HasPainted { get; private set; }
+
     public HashSet<CellAddress> Matches { get; } = [];
     /// <summary>The cells the assistant's last answer changed. They stay lit until the next change.</summary>
     public HashSet<CellAddress> Lit { get; } = [];
@@ -515,6 +518,7 @@ public sealed partial class SheetGrid : UserControl
             return;
         }
         _defaultFont = block.Default;
+        HasPainted = true;
         var shown = new Dictionary<CellAddress, ShownCell>(block.Cells.Count);
         foreach (var c in block.Cells) shown[new CellAddress(c.Row, c.Col)] = c;
 

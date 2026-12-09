@@ -302,7 +302,7 @@ public sealed partial class DocumentWindow : Window
         view.Items.Add(Item("Assistant", ToggleAssistant, VirtualKey.A, CtrlShift));
 
         var help = new MenuBarItem { Title = "Help" };
-        help.Items.Add(Item("Open CSV and Excel Files with Lean Sheets", () => _ = Launcher.LaunchUriAsync(new Uri("ms-settings:defaultapps"))));
+        help.Items.Add(Item("Open CSV and Excel Files with Lean Sheets", () => _ = FileAssociations.OfferAsync()));
         help.Items.Add(Item("About Lean Sheets", () => _ = Dialogs.TellAsync(Content.XamlRoot, "Lean Sheets",
             $"A small, fast app for CSV and Excel files. It saves your file in the format it came in, and leaves everything it didn't edit exactly as it was.\n\nEngine {SheetDocument.EngineVersion}")));
 
