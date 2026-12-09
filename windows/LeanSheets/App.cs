@@ -1,6 +1,8 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Markup;
+using Microsoft.UI.Xaml.XamlTypeInfo;
 
 namespace LeanSheets;
 
@@ -24,8 +26,16 @@ public static class Program
 /// <c>--self-test &lt;file&gt;</c> checks that the engine loads and a window draws, writes the result to the
 /// file and quits (the CI smoke test).
 /// </summary>
-public sealed class App : Application
+public sealed class App : Application, IXamlMetadataProvider
 {
+    // An app with an App.xaml gets this from the code XAML generates: it tells the XAML reader about WinUI's types,
+    // which WinUI's own theme resources are written in. Without it they can't be read and the app stops at launch.
+    private readonly XamlControlsXamlMetaDataProvider _xamlTypes = new();
+
+    public IXamlType GetXamlType(Type type) => _xamlTypes.GetXamlType(type);
+    public IXamlType GetXamlType(string fullName) => _xamlTypes.GetXamlType(fullName);
+    public XmlnsDefinition[] GetXmlnsDefinitions() => _xamlTypes.GetXmlnsDefinitions();
+
     public App()
     {
         UnhandledException += (_, e) => Crash.Record(e.Exception);

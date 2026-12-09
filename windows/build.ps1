@@ -103,6 +103,8 @@ Invoke-Capped dotnet @('publish', $project, '-c', $Configuration, "-p:Platform=$
 Copy-Item (Join-Path $bin 'lean-sheets-mcp.exe') $out
 $total = (Get-ChildItem $out -Recurse | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("Lean Sheets: {0:N1} MB in {1}" -f $total, $out)
+Get-ChildItem $out -Recurse -File | Sort-Object Length -Descending | Select-Object -First 15 |
+    Format-Table @{ n = 'MB'; e = { '{0:N1}' -f ($_.Length / 1MB) } }, @{ n = 'File'; e = { $_.FullName.Substring($out.Length + 1) } } -AutoSize
 
 if ($SelfTest) {
     $result = Join-Path $env:TEMP "leansheets-selftest-$PID.txt"
