@@ -9,6 +9,7 @@ extension NSToolbarItem.Identifier {
     static let sort = NSToolbarItem.Identifier("sort")
     static let tableTools = NSToolbarItem.Identifier("tableTools")
     static let search = NSToolbarItem.Identifier("search")
+    static let assistant = NSToolbarItem.Identifier("assistant")
 }
 
 /// One window per document: toolbar with the formula bar, the grid, and the bottom bar.
@@ -23,6 +24,13 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
 
     private var refField: NSTextField { content.formulaBar.ref }
     private var formulaField: NSTextField { content.formulaBar.field }
+    /// The built-in assistant, made the first time its panel is opened.
+    private(set) lazy var assistant: AssistantController = {
+        let made = AssistantController(host: self)
+        assistantIfMade = made
+        return made
+    }()
+    private var assistantIfMade: AssistantController?
     private weak var findField: FindField?
     private var searchField: NSTextField? { findField?.field }
     private var query = ""
@@ -69,7 +77,11 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         document.onChange = { [weak self] sheet, cells in self?.documentChanged(sheet: sheet, cells: cells) }
         document.onRefuse = { [weak self] _, range in self?.refuse(range) }
         document.onReload = { [weak self] in self?.reloadAll() }
+        document.onExternalChange = { [weak self] cells in self?.fileChangedElsewhere(cells) }
+        document.onAssist = { [weak self] sheet, cells in self?.assistantChanged(sheet: sheet, cells: cells) }
         reloadAll()
+        // The panel is where it was left: open in a new window if it was open in the last.
+        if UserDefaults.standard.bool(forKey: "AssistantOpen") { setAssistant(shown: true, animated: false) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -81,6 +93,8 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     func windowDidBecomeKey(_ notification: Notification) {
         window?.makeFirstResponder(grid)
     }
+
+    func windowWillClose(_ notification: Notification) { assistantIfMade?.close() }
 
     func windowDidResize(_ notification: Notification) { window?.saveFrame(usingName: "LeanSheetsWindow") }
     func windowDidMove(_ notification: Notification) { window?.saveFrame(usingName: "LeanSheetsWindow") }
@@ -95,6 +109,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     func showSheet(_ index: Int, force: Bool = false) {
         guard force || index != sheetIndex else { return }
         if grid.isEditing { grid.commitEditing() }
+        grid.lit = []
         sheetIndex = index
         sheetDocument?.currentSheet = index
         grid.workbook = workbook
@@ -110,7 +125,35 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         updateStatus()
     }
 
+    /// Another program saved over the file and it's been read again. The sheet is redrawn where it stands,
+    /// keeping the selection and the scroll position, and the cells that now show something else flash, so
+    /// an edit made by an AI agent is seen arriving.
+    private func fileChangedElsewhere(_ cells: [CellAddress]) {
+        guard workbook.sheets.indices.contains(sheetIndex), !grid.isEditing else { return reloadAll() }
+        grid.workbook = workbook
+        grid.headerRow = workbook.hasHeaderRow(sheet: sheetIndex)
+        grid.reloadData(keepSize: true)
+        content.refreshHeaders()
+        content.bottomBar.setSheets(workbook.sheets.map(\.name), selected: sheetIndex)
+        grid.pulse(cells)
+        updateFormulaBar()
+        updateMatches()
+        updateStatus()
+    }
+
+    /// The assistant changed the sheet. It's redrawn like any change, and the cells that now show something
+    /// else stay lit until the next change, so what was done can be read off the sheet.
+    private func assistantChanged(sheet: Int, cells: [CellAddress]?) {
+        // What one answer changes adds up; rows or columns moving puts the earlier cells somewhere else.
+        let kept = sheet == sheetIndex && cells != nil ? grid.lit : []
+        documentChanged(sheet: sheet, cells: cells)
+        guard let cells, !cells.isEmpty else { return }
+        grid.lit = kept.union(cells)
+        if let first = cells.min() { grid.scrollToCell(first) }
+    }
+
     private func documentChanged(sheet: Int, cells: [CellAddress]?) {
+        grid.lit = []
         if sheet != sheetIndex { showSheet(sheet) }
         grid.workbook = workbook
         grid.headerRow = workbook.hasHeaderRow(sheet: sheetIndex)
@@ -163,8 +206,9 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         // One alert at a time: every key pressed on such a cell asks again.
         guard let window, window.attachedSheet == nil else { return }
         let alert = NSAlert()
-        alert.messageText = "You can't change part of an array formula."
-        alert.informativeText = "Cells \(range.description) hold one array formula. Clear, cut, paste over or delete all of them at once, or edit the formula in \(range.start.description)."
+        let refusal = Workbook.refusal(range)
+        alert.messageText = refusal.title
+        alert.informativeText = refusal.detail
         alert.addButton(withTitle: "OK")
         alert.beginSheetModal(for: window)
     }
@@ -342,19 +386,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             self.sheetDocument?.perform("Replace All", sheet: self.sheetIndex) { book in
                 count = book.replaceAll(sheet: self.sheetIndex, find.stringValue, with: replace.stringValue)
             }
-            let status: String
-            if count > 0 {
-                status = "Replaced in \(count) cell\(count == 1 ? "" : "s")"
-            } else {
-                let matches = self.workbook.allMatches(sheet: self.sheetIndex, find.stringValue)
-                if matches.isEmpty {
-                    status = "No cells contain “\(find.stringValue)”"
-                } else if matches.allSatisfy({ self.workbook.isFormula(sheet: self.sheetIndex, $0) }) {
-                    status = "Only formulas contain “\(find.stringValue)”, and Replace All leaves formulas alone"
-                } else {
-                    status = "Nothing changed"
-                }
-            }
+            let status = self.workbook.replaceAllStatus(sheet: self.sheetIndex, find.stringValue, replaced: count)
             self.content.bottomBar.setStatus(status)
         }
     }
@@ -367,32 +399,7 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             content.bottomBar.setStatus(n == 0 ? "No matches" : "\(n) match\(n == 1 ? "" : "es")")
             return
         }
-        let s = grid.usedSelection
-        if !s.isSingle && s.rowCount * s.colCount <= 2_000_000 {
-            var sum = 0.0, count = 0, filled = 0
-            var lo = Double.infinity, hi = -Double.infinity
-            for r in s.rows {
-                for c in s.cols {
-                    let a = CellAddress(row: r, col: c)
-                    if workbook.input(sheet: sheetIndex, a).isEmpty { continue }
-                    filled += 1
-                    if case .number(let n) = workbook.value(sheet: sheetIndex, a) {
-                        sum += n; count += 1; lo = min(lo, n); hi = max(hi, n)
-                    }
-                }
-            }
-            func f(_ n: Double) -> String { NumberFormat.format(n, code: abs(n) >= 1e15 ? "0.00E+00" : "#,##0.##########") }
-            if count > 0 {
-                content.bottomBar.setFigures([("Sum", f(sum)), ("Average", f(sum / Double(count))), ("Min", f(lo)), ("Max", f(hi)),
-                                              ("Count", String(filled))])
-            } else {
-                content.bottomBar.setStatus(filled == 0 ? "Empty" : "Count \(filled)")
-            }
-            return
-        }
-        let used = workbook.usedSize(sheet: sheetIndex)
-        let rows = NumberFormat.format(Double(used.rows), code: "#,##0"), cols = NumberFormat.format(Double(used.cols), code: "#,##0")
-        content.bottomBar.setStatus(used.rows == 0 ? "Empty sheet" : "\(rows) row\(used.rows == 1 ? "" : "s") × \(cols) column\(used.cols == 1 ? "" : "s")")
+        content.bottomBar.setFigures(workbook.statusFigures(sheet: sheetIndex, selection: grid.usedSelection))
     }
 
     // MARK: Table actions
@@ -449,15 +456,9 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     /// Sorts whole rows by the selected column. A title row stays on top.
     private func sort(ascending: Bool) {
         if grid.isEditing { grid.commitEditing() }
-        let s = grid.usedSelection
-        let used = workbook.usedSize(sheet: sheetIndex)
-        var rows: Range<Int>
-        if grid.selectionMode == .cells && s.rowCount > 1 {
-            rows = s.start.row..<(s.end.row + 1)
-        } else {
-            rows = (workbook.hasHeaderRow(sheet: sheetIndex) ? 1 : 0)..<used.rows
+        guard let rows = workbook.rowsToSort(sheet: sheetIndex, selection: grid.usedSelection, selectingCells: grid.selectionMode == .cells) else {
+            NSSound.beep(); return
         }
-        guard rows.count > 1 else { NSSound.beep(); return }
         let column = grid.active.col
         guard sheetDocument?.attempt("Sort", sheet: sheetIndex, {
             $0.sortRows(sheet: sheetIndex, rows: rows, by: column, ascending: ascending)
@@ -465,6 +466,36 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         grid.pulse(rows.prefix(200).map { CellAddress(row: $0, col: column) })
     }
 
+
+    // MARK: Assistant
+
+    var isAssistantShown: Bool { content.sidePanelWidth > 0 }
+
+    @objc func toggleAssistant(_ sender: Any?) { setAssistant(shown: !isAssistantShown, animated: true) }
+
+    /// Opens the panel and asks a question, as if it had been typed there.
+    func askAssistant(_ question: String) {
+        if !isAssistantShown { setAssistant(shown: true, animated: true) }
+        assistant.send(question)
+    }
+
+    private func setAssistant(shown: Bool, animated: Bool) {
+        UserDefaults.standard.set(shown, forKey: "AssistantOpen")
+        if shown { content.sidePanel = assistant.panel }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = animated ? Theme.medium : 0
+            context.timingFunction = Theme.ease
+            context.allowsImplicitAnimation = true
+            content.sidePanelWidth = shown ? SheetContentView.sidePanelFullWidth : 0
+            content.layoutSubtreeIfNeeded()
+        }
+        if shown {
+            assistant.opened()
+            if animated { assistant.panel.focus() }
+        } else if window?.firstResponder !== grid {
+            window?.makeFirstResponder(grid)
+        }
+    }
 
     // MARK: View
 
@@ -580,6 +611,9 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         case #selector(deleteRows(_:)), #selector(deleteColumns(_:)), #selector(sortAscending(_:)), #selector(sortDescending(_:)):
             return workbook.usedSize(sheet: sheetIndex).rows > 0
         case #selector(actualSize(_:)): return grid.zoom != 1
+        case #selector(toggleAssistant(_:)):
+            item.title = isAssistantShown ? "Hide Assistant" : "Show Assistant"
+            return true
         default: return true
         }
     }
@@ -604,11 +638,11 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     // MARK: Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, .tableTools, .search]
+        [.flexibleSpace, .tableTools, .search, .assistant]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.tableTools, .insert, .sort, .search, .flexibleSpace, .space]
+        [.tableTools, .insert, .sort, .search, .assistant, .flexibleSpace, .space]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -713,6 +747,27 @@ final class SheetWindowController: NSWindowController, NSWindowDelegate, NSToolb
             item.visibilityPriority = .high
             // Only the one that goes in the toolbar: the Customise sheet asks for a copy of its own.
             if flag { findField = find }
+            return item
+        case .assistant:
+            // One button in a capsule of its own, the same shape as the tools and Find beside it.
+            let button = NSButton()
+            button.isBordered = false
+            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Assistant")?
+                .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
+            button.toolTip = "Ask the assistant about this sheet"
+            button.target = self
+            button.action = #selector(toggleAssistant(_:))
+            button.setAccessibilityLabel("Assistant")
+            let stack = NSStackView(views: [HoverPlate(around: button)])
+            stack.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
+            let capsule = SheetContentView.makeGlass(around: stack, cornerRadius: 16)
+            capsule.translatesAutoresizingMaskIntoConstraints = false
+            capsule.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            capsule.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Assistant"
+            item.view = capsule
+            item.visibilityPriority = .high
             return item
         default:
             return nil

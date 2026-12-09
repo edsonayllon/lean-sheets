@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The engine as C# sees it: P/Invoke over LeanSheetsCore (the Swift engine, Sources/SheetBridge) and typed
+       calls on top. Plain .NET, so its tests run on a Mac against libLeanSheetsCore.dylib as well as on Windows
+       against LeanSheetsCore.dll. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>LeanSheets.Engine</RootNamespace>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- The app is published trimmed: this marks the library safe to trim and turns on the analyzer that says
+         where it isn't. -->
+    <IsTrimmable>true</IsTrimmable>
+  </PropertyGroup>
+</Project>

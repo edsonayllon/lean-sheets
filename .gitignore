@@ -3,3 +3,7 @@ build/
 .DS_Store
 .swiftpm/
 node_modules/
+# The Windows app's build output, and the engine and Swift runtime gathered for it by windows/build.ps1.
+windows/**/bin/
+windows/**/obj/
+windows/native/

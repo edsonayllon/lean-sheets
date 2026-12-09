@@ -73,10 +73,12 @@ The fruit of the Spirit describes how it behaves.
   no import step, no conversion into a private format, and no export dance. Changing formats is a deliberate Save As.
 - **Faithfulness.** It's a real Mac document app: Undo and Redo for every change, the edited dot, Save As with a
   format menu, Open Recent, and crash recovery. Shortcuts are the ones people already know.
-- **Peace.** No accounts, no network, no notifications, no badges, no "what's new" screens.
+- **Peace.** No accounts, no notifications, no badges, no "what's new" screens. No network either, unless you
+  ask the assistant something, and it asks first.
 - **Patience and gentleness.** It asks before a real loss, such as when saving a multi-sheet workbook as CSV, and at
   no other time. Messages blame the app, never the person.
-- **Self-control.** No dependencies beyond the system's zlib. The whole app is under 1 MB.
+- **Self-control.** No dependencies beyond the system's zlib. The whole app is under 3 MB. Windows has no system
+  zlib, so the Windows build compiles zlib's own sources (`Sources/CZlibWindows`, unchanged from zlib 1.3.1).
 
 ## Light
 
@@ -87,7 +89,8 @@ A sound eye is a single, clear one. Light means the person sees their data plain
 time, and the app itself is light to carry.
 
 - **One focus.** The grid is the dominant element, and toolbar, headers and bars recede into secondary colours.
-  The accent colour (the system's own) is spent only on selection and on the cell being edited.
+  The accent colour (the system's own) is spent only on selection, on the cell being edited, on cells that just
+  changed and on the question you put to the assistant.
 - **What you see is what's in the file.** CSV text shows exactly as written. Numbers are right-aligned in tabular
   digits so columns of figures line up. Errors are red. Spreadsheet number formats from .xlsx files ($1,200.00,
   15%, 2026-11-27) are shown as Excel would show them.
@@ -98,8 +101,33 @@ time, and the app itself is light to carry.
   title rests on steady ground. Cells and headers are never glass, because figures need a solid ground to read
   crisply.
 - **Nothing hidden in the dark.** It's open source, uses plain open formats, and has no telemetry.
-- **Light to carry.** About 1 MB on disk, where the app it replaces took hundreds.
+- **Light to carry.** Under 3 MB on disk, where the app it replaces took hundreds.
 - **At home in light and dark.** Every colour is a system colour, so it follows the Mac's appearance.
+
+## The assistant: new wine, new wineskins
+
+> "No one puts new wine into old wineskins; or else the new wine will burst the skins, and the wine pours out,
+> and the skins will be destroyed; but they put new wine into fresh wineskins." (Mark 2:22)
+
+> "No man having drunk old wine immediately desires new, for he says, 'The old is better.'" (Luke 5:39)
+
+The assistant is new wine, and it's given skins of its own instead of being poured into what was already there.
+
+- **Its own tools.** An agent's tools open a file and save it. The assistant's have the same names and work on
+  the spreadsheet that's open, through the document's undo, so one Undo takes back everything one answer changed.
+- **Its own place.** A panel beside the sheet that isn't there until it's called. It isn't in the formula bar,
+  it never speaks first, and nothing is sold outside it.
+- **Its own price.** The spreadsheet stands on its own. Questions are counted and bought apart from it, never
+  expire, and a question that fails before it starts isn't counted.
+- **Its own build.** The Mac App Store's copy is sandboxed and carries the assistant; the copy downloaded here
+  carries the MCP server. Each does what its skin can hold.
+- **The old is still good.** Someone who only wants a spreadsheet never meets the assistant, and the app makes no
+  connection to anything until they ask it a question and agree, once, to what is sent.
+
+The four principles hold inside the panel too. **Full:** every cell an answer changed stays lit, the ones that
+recalculated with the ones that were written. **Alive:** each step shows as it happens. **Abiding:** nothing is
+saved for you, and Undo works as it always does. **Light:** your question is the one accent, and the answer is
+plain text.
 
 ## The visual vocabulary
 
@@ -133,11 +161,28 @@ spreadsheet cells on a warm tile, with a narrow row-number column and two wide c
 - **Alive:** the L is the colour of living water.
 - **Light:** two colours on a quiet ground, and nothing else.
 
+## On Windows
+
+The Windows app (`windows/`) is the same app in Windows' own idiom, on the same engine, so the principles hold
+the same way and are checked the same way.
+
+- **Full** is the engine's, so it can't differ: the Windows app saves through the code the Mac app saves through,
+  and the bridge (`Sources/SheetBridge`) keeps the Mac's undo rules. Unsaved work is never replaced by a reload,
+  and a draft is kept against a crash.
+- **Alive:** the same motion at the same three speeds: the selection glides, a changed cell glows and fades, the
+  sheet tab's highlight slides, the hovered row and column light.
+- **Abiding:** a Windows document app as people know one. Ctrl shortcuts and Windows' own (F3, Ctrl+H, Ctrl+Y),
+  the name with a `*` while edited as Notepad shows it, "Do you want to save changes?" with Save, Don't Save and
+  Cancel, Save As with a type list, Open Recent, and the system's light or dark mode.
+- **Light:** Mica behind the window, Windows 11's counterpart of the Mac's glass, the title bar holding the
+  file's name, Find and the assistant, and the sheet edge to edge below. It weighs more than the Mac app,
+  since it carries the Swift runtime that macOS has built in, and nothing beyond that: no installer is needed.
+
 ## Checking a change against the principles
 
 Before merging a change to how the app looks or behaves, ask:
 
 1. **Full:** does any data, formatting or file detail get lost, cut off or left out?
 2. **Alive:** does the screen answer the person's action at once, and can they see that it did?
-3. **Abiding:** does it still behave like every other Mac document, and save to the same file in the same format?
+3. **Abiding:** does it still behave like every other Mac (or Windows) document, and save to the same file in the same format?
 4. **Light:** is there one obvious focus? Did it add weight (size, dependencies, chrome) that the job doesn't need?

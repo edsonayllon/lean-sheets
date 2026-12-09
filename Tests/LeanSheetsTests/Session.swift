@@ -116,8 +116,8 @@ final class Session {
     // MARK: The workbook
 
     /// A1:B3 holds 2,3 / 4,5 / 6,7 and H1 is =A1*2. D5:D7 is one array formula, {=A1:A3*B1:B3}: 6, 20, 42.
-    /// G5 is a one-cell array formula, {=SUM(A1:A3*B1:B3)}: 68. C9:C10 is a FILTER that Lean Sheets doesn't
-    /// work out, showing the file's 4 and 6, and E9 an XMATCH, another function it doesn't have.
+    /// G5 is a one-cell array formula, {=SUM(A1:A3*B1:B3)}: 68. C9:C10 is a SORTBY that Lean Sheets doesn't
+    /// work out, showing the file's 4 and 6, and E9 a LET, another function it doesn't have.
     static let sample = """
     <row r="1"><c r="A1"><v>2</v></c><c r="B1"><v>3</v></c><c r="H1"><f>A1*2</f><v>4</v></c></row>\
     <row r="2"><c r="A2"><v>4</v></c><c r="B2"><v>5</v></c></row>\
@@ -125,8 +125,8 @@ final class Session {
     <row r="5"><c r="D5"><f t="array" ref="D5:D7">A1:A3*B1:B3</f><v>6</v></c>\
     <c r="G5"><f t="array" ref="G5">SUM(A1:A3*B1:B3)</f><v>68</v></c></row>\
     <row r="6"><c r="D6"><v>20</v></c></row><row r="7"><c r="D7"><v>42</v></c></row>\
-    <row r="9"><c r="C9"><f t="array" ref="C9:C10">_xlfn._xlws.FILTER(A1:A3,B1:B3&gt;3)</f><v>4</v></c>\
-    <c r="E9"><f>_xlfn.XMATCH(4,A1:A3)</f><v>2</v></c></row>\
+    <row r="9"><c r="C9"><f t="array" ref="C9:C10">_xlfn.SORTBY(A1:A3,B1:B3&gt;3)</f><v>4</v></c>\
+    <c r="E9"><f>_xlfn.LET(_xlpm.x,4,_xlpm.x/2)</f><v>2</v></c></row>\
     <row r="10"><c r="C10"><v>6</v></c></row>
     """
 

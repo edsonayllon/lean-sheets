@@ -128,13 +128,13 @@ final class ClipboardTests: XCTestCase {
     }
 
     func testACutPastedAfterAnotherChangeKeepsItsResultsOnItsOwnSheetOnly() throws {
-        // C9:C10 is a FILTER, which isn't worked out here: it shows the file's 4 and 6.
+        // C9:C10 is a SORTBY, which isn't worked out here: it shows the file's 4 and 6.
         let s = try Session()
         s.cut("C9:C10")
         s.type("1", in: "J1")  // the workbook has changed, so the cut is pasted, not moved
         s.paste(at: "F12")
         XCTAssertEqual(s.values("F12:F13"), numbers(4, 6))
-        XCTAssertTrue(try s.saved().contains("<c r=\"F12\"><f t=\"array\" ref=\"F12:F13\">_xlfn._xlws.FILTER(A1:A3,B1:B3&gt;3)</f><v>4</v></c>"))
+        XCTAssertTrue(try s.saved().contains("<c r=\"F12\"><f t=\"array\" ref=\"F12:F13\">_xlfn.SORTBY(A1:A3,B1:B3&gt;3)</f><v>4</v></c>"))
 
         // In another window the formula reads that workbook's cells, so it's worked out there, and can't be.
         let first = try Session()
@@ -142,11 +142,11 @@ final class ClipboardTests: XCTestCase {
         first.cut("C9:C10")
         second.paste(at: "F12")
         XCTAssertEqual(second.values("F12:F13"), [.error("#NAME?"), .error("#NAME?")])
-        XCTAssertTrue(try second.saved().contains("<f t=\"array\" ref=\"F12:F13\">_xlfn._xlws.FILTER("))
+        XCTAssertTrue(try second.saved().contains("<f t=\"array\" ref=\"F12:F13\">_xlfn.SORTBY("))
         // A function the second workbook has never seen keeps the prefix the first one's file gave it.
         first.copy("E9")
         second.paste(at: "E9")
         let xml = try second.saved()
-        XCTAssertTrue(xml.contains("<f>_xlfn.XMATCH(4,A1:A3)</f>"), xml)
+        XCTAssertTrue(xml.contains("<f>_xlfn.LET(_xlpm.x,4,_xlpm.x/2)</f>"), xml)
     }
 }

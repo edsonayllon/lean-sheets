@@ -33,9 +33,9 @@ final class ReviewFix3Tests: XCTestCase {
     // MARK: Saving array formulas
 
     func testAnUntouchedArrayFormulaIsSavedAsItWas() throws {
-        // One Lean Sheets works out itself, and a spilling FILTER it doesn't. cm marks a formula that spills.
+        // One Lean Sheets works out itself, and a spilling SORTBY it doesn't. cm marks a formula that spills.
         let live = "<c r=\"A5\" cm=\"1\"><f t=\"array\" aca=\"1\" ref=\"A5\" ca=\"1\">SUM(A1:A3*B1:B3)</f><v>68</v></c>"
-        let spill = "<c r=\"C5\" cm=\"1\"><f t=\"array\" ref=\"C5:C6\">_xlfn._xlws.FILTER(A1:A3,B1:B3&gt;3)</f><v>4</v></c>"
+        let spill = "<c r=\"C5\" cm=\"1\"><f t=\"array\" ref=\"C5:C6\">_xlfn.SORTBY(A1:A3,B1:B3&gt;3)</f><v>4</v></c>"
         let w = try book("<row r=\"5\">\(live)\(spill)</row><row r=\"6\"><c r=\"C6\"><v>6</v></c></row>")
         XCTAssertEqual(w.value(sheet: 1, a("A5")), .number(68))
         w.setInput(sheet: 1, a("E1"), "an edit somewhere else")
@@ -75,11 +75,11 @@ final class ReviewFix3Tests: XCTestCase {
     }
 
     func testARewrittenArrayFormulaKeepsItsSpillMarkAndPrefix() throws {
-        let w = try book("<row r=\"5\"><c r=\"C5\" cm=\"1\"><f t=\"array\" ref=\"C5:C6\">_xlfn._xlws.FILTER(A1:A3,B1:B3&gt;3)</f><v>4</v></c></row>"
+        let w = try book("<row r=\"5\"><c r=\"C5\" cm=\"1\"><f t=\"array\" ref=\"C5:C6\">_xlfn.SORTBY(A1:A3,B1:B3&gt;3)</f><v>4</v></c></row>"
             + "<row r=\"6\"><c r=\"C6\"><v>6</v></c></row>")
         w.insertRows(sheet: 1, at: 3, count: 1)
         let xml = try sheet2(w)
-        XCTAssertTrue(xml.contains("<c r=\"C6\" cm=\"1\"><f t=\"array\" ref=\"C6:C7\">_xlfn._xlws.FILTER(A1:A3,B1:B3&gt;3)</f><v>4</v></c>"), xml)
+        XCTAssertTrue(xml.contains("<c r=\"C6\" cm=\"1\"><f t=\"array\" ref=\"C6:C7\">_xlfn.SORTBY(A1:A3,B1:B3&gt;3)</f><v>4</v></c>"), xml)
     }
 
     func testTwoArrayFormulasThatSwapRowsAreWrittenFresh() throws {
@@ -95,7 +95,7 @@ final class ReviewFix3Tests: XCTestCase {
     // MARK: Function prefixes
 
     func testAFunctionKeepsThePrefixTheFileGaveIt() throws {
-        // XMATCH and LET aren't functions Lean Sheets knows; SORT takes two prefixes.
+        // LET isn't a function Lean Sheets knows, so the file's result is kept; SORT takes two prefixes.
         let w = try book("<row r=\"5\"><c r=\"A5\"><f>_xlfn.XMATCH(A1,A1:A3)+_xlfn.LET(_xlpm.x,A1,_xlpm.x*2)+SUM(_xlfn._xlws.SORT(A1:A3))</f><v>17</v></c></row>")
         XCTAssertEqual(w.input(sheet: 1, a("A5")), "=XMATCH(A1,A1:A3)+LET(_xlpm.x,A1,_xlpm.x*2)+SUM(SORT(A1:A3))")
         XCTAssertEqual(w.value(sheet: 1, a("A5")), .number(17))
@@ -264,5 +264,15 @@ final class ReviewFix3Tests: XCTestCase {
         thread.start()
         wait(for: [opened], timeout: 60)
         XCTAssertTrue(live)
+    }
+
+    func testADeepChainOnThisThreadStaysInsideItsStack() {
+        // On Windows the main thread's stack is often 1 MB, not the Mac's 8 MB, and the Windows app evaluates on
+        // its UI thread. A 5,000-row running total, each row inside the next, has to come out without
+        // running off the end of it.
+        let rows = [["1"]] + (1..<5000).map { ["=A\($0)+1"] }
+        let w = Workbook(sheets: [Sheet(name: "Sheet1", rows: rows)], format: .csv(CSVFormat()))
+        XCTAssertEqual(w.value(sheet: 0, CellAddress(row: 4999, col: 0)), .number(5000))
+        XCTAssertGreaterThan(Workbook.stackBudget(), 0)
     }
 }
