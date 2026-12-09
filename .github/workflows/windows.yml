@@ -66,16 +66,17 @@ jobs:
         run: |
           $bin = swift build -c release --show-bin-path
           Get-ChildItem $bin -Filter *.dll | Format-Table Name, Length -AutoSize
-          $dumpbin = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
-            Select-Object -First 1
+          # The newest dumpbin (an old one lists a DLL's dependencies but not its exports). The listing is for
+          # reading: what proves the exports work is the C# tests and the app's self-test, which call them.
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          # The x64 one: it runs on ARM64 too (emulated), and an ARM64 one wouldn't run on x64.
+          $dumpbin = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
+            Where-Object FullName -match 'Hostx64\\x64' | Select-Object -First 1
           if ($dumpbin) {
-            & $dumpbin.FullName /dependents "$bin\lean-sheets-mcp.exe"
-            & $dumpbin.FullName /dependents "$bin\LeanSheetsCore.dll"
-            $exports = & $dumpbin.FullName /exports "$bin\LeanSheetsCore.dll"
-            $exports | Select-String ' ls_'
-            foreach ($name in 'ls_open', 'ls_call', 'ls_save', 'ls_free', 'ls_assistant') {
-              if (-not ($exports | Where-Object { $_ -match "\s$name\s*$" })) { throw "LeanSheetsCore.dll doesn't export $name" }
-            }
+            & $dumpbin.FullName /nologo /dependents "$bin\lean-sheets-mcp.exe"
+            & $dumpbin.FullName /nologo /dependents "$bin\LeanSheetsCore.dll"
+            & $dumpbin.FullName /nologo /exports "$bin\LeanSheetsCore.dll" | Select-String ' ls_'
           }
           $runtime = Split-Path (Get-Command swiftCore.dll -ErrorAction SilentlyContinue).Source
           if ($runtime) {

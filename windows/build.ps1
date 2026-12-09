@@ -50,10 +50,8 @@ $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer
 $dumpbin = $null
 if (Test-Path $vswhere) {
     $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-    if ($vs) { $dumpbin = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Recurse -Filter dumpbin.exe | Select-Object -First 1 }
-}
-if (-not $dumpbin) {
-    $dumpbin = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    # The x64 one: it runs on ARM64 too (emulated), and an ARM64 one wouldn't run on x64.
+    if ($vs) { $dumpbin = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Recurse -Filter dumpbin.exe | Where-Object FullName -match 'Hostx64\\x64' | Select-Object -First 1 }
 }
 if (-not $dumpbin) { throw 'dumpbin.exe was not found: install the Visual Studio C++ build tools.' }
 

@@ -40,8 +40,8 @@
     <ProjectReference Include="../LeanSheets.Engine/LeanSheets.Engine.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <Content Include="Assets/LeanSheets.ico" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="Assets/*.png" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The Windows App SDK already takes Assets\** as content; this only has them copied next to the exe. -->
+    <Content Update="Assets\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- The engine and the Swift runtime, gathered by build.ps1 into windows/native/<platform>. -->
   <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory)../native/$(Platform)')">
