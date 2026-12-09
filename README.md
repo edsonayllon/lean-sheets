@@ -70,8 +70,8 @@ would save. Download `LeanSheets-<version>-windows-x64.zip` (or `-ARM64` for a W
 signed yet, so the first time Windows SmartScreen may ask: choose **More info › Run anyway**. Help › Open CSV and
 Excel Files with Lean Sheets opens Windows' Default apps settings.
 
-It's bigger than the Mac's 3 MB (SIZE_TBD): it carries the Swift runtime and its Unicode tables, which macOS has built
-in. The copy from the Microsoft Store has the assistant; the zip, like a copy built yourself, uses the MCP server
+It's far bigger than the Mac's 3 MB, about 240 MB unzipped: it carries its own .NET, Windows App SDK and Swift
+runtimes (the Swift one with its Unicode tables), where the Mac app uses what macOS has built in. The copy from the Microsoft Store has the assistant; the zip, like a copy built yourself, uses the MCP server
 for AI instead.
 
 The shortcuts are Windows' own: Ctrl where the Mac has ⌘, and

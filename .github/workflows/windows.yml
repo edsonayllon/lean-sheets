@@ -22,9 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Swift 6.2 on Windows (the Linux job has 6.1): with 6.1, SwiftPM leaves LeanSheetsCore.dll's C functions
-          # out of its export table, and can't build the Windows SDK's ARM64 headers (10.0.26100) as a module
-          # ("_ARM64_BARRIER_ISHST is ambiguous"). ARM64 builds on an ARM64 machine: it can't be cross-compiled.
+          # Swift 6.2 on Windows (the Linux job has 6.1): 6.1 can't build the Windows SDK's ARM64 headers
+          # (10.0.26100) as a module ("_ARM64_BARRIER_ISHST is ambiguous"), and x64 uses the same version as ARM64.
+          # ARM64 builds on an ARM64 machine: it can't be cross-compiled.
           - runner: windows-latest
             arch: amd64
             swift: '6.2'
