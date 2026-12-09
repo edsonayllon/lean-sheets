@@ -29,6 +29,10 @@ var targets: [Target] = [
     .target(name: "SheetAgent", dependencies: ["SheetCore"], path: "Sources/SheetAgent"),
     .executableTarget(name: "lean-sheets-mcp", dependencies: ["SheetAgent"], path: "Sources/lean-sheets-mcp"),
     .testTarget(name: "SheetAgentTests", dependencies: ["SheetAgent", "SheetCore"], path: "Tests/SheetAgentTests"),
+    // The engine for apps written in other languages (the Windows app, in C#): open documents with their undo,
+    // and JSON requests on them, behind a C interface. Built as LeanSheetsCore.dll on Windows.
+    .target(name: "SheetBridge", dependencies: ["SheetCore", "SheetAgent"], path: "Sources/SheetBridge"),
+    .testTarget(name: "SheetBridgeTests", dependencies: ["SheetBridge", "SheetAgent", "SheetCore"], path: "Tests/SheetBridgeTests"),
 ]
 
 #if os(macOS)
@@ -42,5 +46,9 @@ targets.append(.testTarget(name: "LeanSheetsTests", dependencies: ["LeanSheets",
 let package = Package(
     name: "LeanSheets",
     platforms: [.macOS(.v13)],
+    products: [
+        .executable(name: "lean-sheets-mcp", targets: ["lean-sheets-mcp"]),
+        .library(name: "LeanSheetsCore", type: .dynamic, targets: ["SheetBridge"]),
+    ],
     targets: targets
 )
