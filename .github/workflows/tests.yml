@@ -14,6 +14,8 @@ concurrency:
 
 jobs:
   test:
+    # Never run from main: runs from main used up the Actions minutes in October. Start it from another branch or a tag.
+    if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container: swift:6.1-noble
