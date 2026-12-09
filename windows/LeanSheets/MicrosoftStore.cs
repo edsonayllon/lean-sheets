@@ -94,7 +94,7 @@ public sealed class MicrosoftStore : IQuestionStore
         if (packs.Count == 0) return [];
         try
         {
-            var found = await Context(null).GetAssociatedStoreProductsAsync(["UnmanagedConsumable"]);
+            var found = await Context(null).GetAssociatedStoreProductsAsync(new[] { "UnmanagedConsumable" });
             if (found.ExtendedError is not null) return [];
             foreach (var product in found.Products.Values) _products[product.InAppOfferToken] = product;
         }
@@ -136,7 +136,7 @@ public sealed class MicrosoftStore : IQuestionStore
         StoreProductQueryResult owned;
         try
         {
-            owned = await Context(null).GetUserCollectionAsync(["UnmanagedConsumable"]);
+            owned = await Context(null).GetUserCollectionAsync(new[] { "UnmanagedConsumable" });
         }
         catch (System.Runtime.InteropServices.COMException)
         {

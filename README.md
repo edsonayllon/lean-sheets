@@ -1,6 +1,6 @@
 # Lean Sheets
 
-A small, fast Mac app for opening and editing CSV and Excel files. The whole app is under 3 MB, with a server for AI agents inside it and an assistant you can ask in the window. It saves your file
+A small, fast app for Mac and Windows for opening and editing CSV and Excel files. The whole Mac app is under 3 MB, with a server for AI agents inside it and an assistant you can ask in the window. It saves your file
 in the format it came in, and it leaves everything it didn't edit exactly as it was.
 
 It's made for people who only open a spreadsheet app to look at or fix a CSV or an .xlsx, and would rather not
@@ -61,6 +61,30 @@ To build it yourself you need macOS 13 or later and Xcode. Build with Xcode 26 o
 
 To make it the app that opens CSV and Excel files when you double-click them, choose **Lean Sheets › Open CSV and
 Excel Files with Lean Sheets**.
+
+### Windows
+
+Lean Sheets for Windows does the same things with the same engine, so a file it saves is the file the Mac app
+would save. Download `LeanSheets-<version>-windows-x64.zip` (or `-ARM64` for a Windows on Arm PC) from
+[Releases](../../releases), unzip it anywhere and run **LeanSheets.exe**; nothing needs installing. The zip isn't
+signed yet, so the first time Windows SmartScreen may ask: choose **More info › Run anyway**. Help › Open CSV and
+Excel Files with Lean Sheets opens Windows' Default apps settings.
+
+It's bigger than the Mac's 3 MB (SIZE_TBD): it carries the Swift runtime and its Unicode tables, which macOS has built
+in. The copy from the Microsoft Store has the assistant; the zip, like a copy built yourself, uses the MCP server
+for AI instead.
+
+The shortcuts are Windows' own: Ctrl where the Mac has ⌘, and
+
+| Mac | Windows | |
+| --- | --- | --- |
+| ⌘G, ⇧⌘G | F3, Shift+F3 | Find Next, Find Previous |
+| ⌥⌘F | Ctrl+H | Find and Replace |
+| ⇧⌘Z | Ctrl+Y | Redo |
+| ⇧⌘X | Ctrl+5 | Strikethrough |
+| ⌘T | Ctrl+Shift+F | Font |
+| ⇧⌘A | Ctrl+Shift+A | Assistant |
+| Return in a cell, ⌥Return | Enter, Alt+Enter | Commit, a new line in the cell |
 
 ## Formulas
 
@@ -162,6 +186,12 @@ claude mcp add lean-sheets -- "/Applications/Lean Sheets.app/Contents/MacOS/lean
 
 Or build it on its own with `swift build -c release --product lean-sheets-mcp`.
 
+On Windows it's `lean-sheets-mcp.exe`, beside `LeanSheets.exe` in the zip (and the Swift runtime DLLs it needs):
+
+```sh
+claude mcp add lean-sheets -- "C:\Users\you\Apps\LeanSheets\lean-sheets-mcp.exe"
+```
+
 It talks over stdin and stdout and uses no network. It's written to answer clients that open with a handshake
 (protocol versions up to 2025-11-25) and ones that don't (2026-07-28), and its tests hold it to those messages.
 It has been run with Claude Code as the client. Each call opens the file, does one thing and closes it. A
@@ -207,7 +237,28 @@ Tests/SheetAgentTests the agent's tools on real files, the MCP messages around t
                      conversation against a stand-in server
 Tests/LeanSheetsTests the app driven as a person drives it: type, cut, paste, undo, ask (Mac only)
 scripts/             building the app bundle and drawing its icon
+Sources/SheetBridge  the engine for other languages: documents with their undo, and JSON requests, behind a C
+                     interface (LeanSheetsCore.dll on Windows)
+Sources/CZlibWindows zlib's own sources, built only on Windows, which has no system zlib
+windows/             the Windows app (C#, WinUI 3, Win2D) over LeanSheetsCore.dll, its engine tests, build.ps1
 ```
+
+### Windows
+
+On a Windows PC with Swift 6.2, the .NET 10 SDK and the Visual Studio C++ build tools:
+
+```powershell
+swift test                                  # the engine, tools and bridge, as on Linux
+.\windows\build.ps1 -SelfTest                # build\windows\<platform>: the engine, the Swift runtime, the app
+dotnet test windows\LeanSheets.Engine.Tests   # the C# side, with LEANSHEETS_CORE_DIR set to .build\debug
+```
+
+`build.ps1 -Msix -Version 1.2.3` also makes the Microsoft Store package in `build\windows\msix`; put the
+identity Partner Center gives the app into `windows\LeanSheets\Package.appxmanifest` first. The app's UI is
+written in C# with no XAML pages, so on a Mac `dotnet build windows/LeanSheets -p:Platform=x64 -r win-x64` type-checks it (the
+steps that need Windows' own tools are skipped there), and the C# engine tests run against
+`.build/debug/libLeanSheetsCore.dylib`. The **Windows** workflow, run by hand, builds and tests all of it on x64
+and ARM64 and starts the app once; **Build Windows app** attaches a release's zips.
 
 `./scripts/build-app.sh` builds the app you download. `./scripts/build-app.sh --app-store` builds the Mac App
 Store's copy into `build/app-store/`: sandboxed (`Resources/AppStore.entitlements`) and without the MCP server.
@@ -235,7 +286,7 @@ checking in Excel or another reader.
 Commits follow [Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, ...). Pull requests run
 the engine's tests on Linux; the app's tests need a Mac, so run them before a release. Merging into the `release` branch tags a version and writes release notes with
 [semantic-release](https://semantic-release.gitbook.io). The Mac build for a release is attached by running the
-**Build Mac app** workflow by hand.
+**Build Mac app** workflow by hand, and the Windows builds by running **Build Windows app**.
 
 ## License
 

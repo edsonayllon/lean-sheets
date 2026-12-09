@@ -161,11 +161,28 @@ spreadsheet cells on a warm tile, with a narrow row-number column and two wide c
 - **Alive:** the L is the colour of living water.
 - **Light:** two colours on a quiet ground, and nothing else.
 
+## On Windows
+
+The Windows app (`windows/`) is the same app in Windows' own idiom, on the same engine, so the principles hold
+the same way and are checked the same way.
+
+- **Full** is the engine's, so it can't differ: the Windows app saves through the code the Mac app saves through,
+  and the bridge (`Sources/SheetBridge`) keeps the Mac's undo rules. Unsaved work is never replaced by a reload,
+  and a draft is kept against a crash.
+- **Alive:** the same motion at the same three speeds: the selection glides, a changed cell glows and fades, the
+  sheet tab's highlight slides, the hovered row and column light.
+- **Abiding:** a Windows document app as people know one. Ctrl shortcuts and Windows' own (F3, Ctrl+H, Ctrl+Y),
+  the name with a `*` while edited as Notepad shows it, "Do you want to save changes?" with Save, Don't Save and
+  Cancel, Save As with a type list, Open Recent, and the system's light or dark mode.
+- **Light:** Mica behind the window, Windows 11's counterpart of the Mac's glass, the title bar holding the
+  file's name, Find and the assistant, and the sheet edge to edge below. It weighs more than the Mac app,
+  since it carries the Swift runtime that macOS has built in, and nothing beyond that: no installer is needed.
+
 ## Checking a change against the principles
 
 Before merging a change to how the app looks or behaves, ask:
 
 1. **Full:** does any data, formatting or file detail get lost, cut off or left out?
 2. **Alive:** does the screen answer the person's action at once, and can they see that it did?
-3. **Abiding:** does it still behave like every other Mac document, and save to the same file in the same format?
+3. **Abiding:** does it still behave like every other Mac (or Windows) document, and save to the same file in the same format?
 4. **Light:** is there one obvious focus? Did it add weight (size, dependencies, chrome) that the job doesn't need?

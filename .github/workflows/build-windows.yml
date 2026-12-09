@@ -1,0 +1,78 @@
+# Builds Lean Sheets for Windows for a release and attaches it: a zip per architecture (the unpackaged app with
+# lean-sheets-mcp.exe beside it), plus the MSIX for the Microsoft Store as a workflow artifact. Run by hand
+# (Actions > Build Windows app) after a release is tagged. Each job is about 30-40 minutes; Windows minutes bill
+# at 2x on a private repo, and this repo is public, where standard runners cost nothing.
+name: Build Windows app
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach to (for example v1.0.0)
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows-${{ inputs.tag }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            arch: amd64
+            platform: x64
+            swift: '6.2'
+          - runner: windows-11-arm
+            arch: arm64
+            platform: ARM64
+            swift: '6.2'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        timeout-minutes: 3
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: compnerd/gha-setup-swift@v0.5.1
+        timeout-minutes: 12
+        with:
+          swift-version: swift-${{ matrix.swift }}-release
+          swift-build: ${{ matrix.swift }}-RELEASE
+          build_arch: ${{ matrix.arch }}
+      - uses: actions/setup-dotnet@v5
+        timeout-minutes: 5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build, start once, and package
+        timeout-minutes: 30
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+        run: ./windows/build.ps1 -Platform ${{ matrix.platform }} -Version ($env:TAG.TrimStart('v')) -SelfTest -Msix
+      - name: Zip
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+        run: Compress-Archive -Path "build/windows/${{ matrix.platform }}/*" -DestinationPath "LeanSheets-$($env:TAG.TrimStart('v'))-windows-${{ matrix.platform }}.zip"
+      - name: Attach to the release
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload $env:TAG "LeanSheets-$($env:TAG.TrimStart('v'))-windows-${{ matrix.platform }}.zip" --clobber
+      - name: Keep the MSIX for the Store
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: lean-sheets-msix-${{ matrix.platform }}-${{ inputs.tag }}
+          retention-days: 30
+          path: build/windows/msix

@@ -53,7 +53,8 @@ public sealed partial class DocumentWindow : Window
         SystemBackdrop = new MicaBackdrop();
         ExtendsContentIntoTitleBar = true;
         AppWindow.Resize(new Windows.Graphics.SizeInt32((int)Settings.Current.WindowWidth, (int)Settings.Current.WindowHeight));
-        AppWindow.SetIcon("Assets/LeanSheets.ico");
+        var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "LeanSheets.ico");
+        if (File.Exists(icon)) AppWindow.SetIcon(icon);
         AppWindow.Closing += OnClosing;
         AppWindow.Changed += (_, e) =>
         {
@@ -657,7 +658,7 @@ public sealed partial class DocumentWindow : Window
         {
             Grid.Select(hit);
             Grid.Focus(FocusState.Programmatic);
-            Grid.Pulse([hit]);
+            Grid.Pulse(new[] { hit });
         }
         else
         {

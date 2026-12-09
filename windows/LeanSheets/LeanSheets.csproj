@@ -41,6 +41,7 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="Assets/LeanSheets.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets/*.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- The engine and the Swift runtime, gathered by build.ps1 into windows/native/<platform>. -->
   <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory)../native/$(Platform)')">

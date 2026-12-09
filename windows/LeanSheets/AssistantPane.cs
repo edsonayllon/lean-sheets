@@ -217,7 +217,7 @@ public sealed partial class AssistantPane : UserControl, IDisposable
         var notCounted = _leftBefore is { } before && Conversation.Left?.Total == before;
         var message = Conversation.FailureMessage(failure, _wrote, notCounted);
         var retry = Conversation.CanResume && failure.Code is "offline" or "busy" or "failed";
-        AddNotice(message, retry ? [("Try Again", () => _ = StartAsync(null))] : []);
+        AddNotice(message, retry ? new List<(string, Action)> { ("Try Again", () => _ = StartAsync(null)) } : null);
     }
 
     // MARK: Questions left, and more of them

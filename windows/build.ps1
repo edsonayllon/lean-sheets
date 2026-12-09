@@ -8,6 +8,7 @@ Builds Lean Sheets for Windows into build\windows\<platform>:
   .\windows\build.ps1                     # this machine's architecture
   .\windows\build.ps1 -Platform ARM64
   .\windows\build.ps1 -SelfTest           # and check the built app starts, loads the engine and draws
+  .\windows\build.ps1 -Msix -Version 1.2.3  # also the MSIX for the Microsoft Store (build\windows\msix)
 
 Each step is stopped after -Timeout seconds (600 by default; 0 turns it off) and the script exits 124, so a hang
 fails in minutes here as in CI.
@@ -16,7 +17,9 @@ param(
     [ValidateSet('x64', 'ARM64')] [string] $Platform = $(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'ARM64' } else { 'x64' }),
     [ValidateSet('Release', 'Debug')] [string] $Configuration = 'Release',
     [int] $Timeout = 600,
-    [switch] $SelfTest
+    [string] $Version = '0.0.0',
+    [switch] $SelfTest,
+    [switch] $Msix
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -96,8 +99,9 @@ Write-Host ("Engine and Swift runtime: {0} files, {1:N1} MB" -f (Get-ChildItem $
 
 # 3. The app.
 Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
-Invoke-Capped dotnet @('publish', (Join-Path $PSScriptRoot 'LeanSheets\LeanSheets.csproj'), '-c', $Configuration,
-    "-p:Platform=$Platform", '-r', $rid, '--self-contained', '-o', $out)
+$project = Join-Path $PSScriptRoot 'LeanSheets\LeanSheets.csproj'
+Invoke-Capped dotnet @('publish', $project, '-c', $Configuration, "-p:Platform=$Platform", '-r', $rid, '--self-contained',
+    "-p:Version=$Version", '-o', $out)
 Copy-Item (Join-Path $bin 'lean-sheets-mcp.exe') $out
 $total = (Get-ChildItem $out -Recurse | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("Lean Sheets: {0:N1} MB in {1}" -f $total, $out)
@@ -115,4 +119,22 @@ if ($SelfTest) {
     $said = Get-Content $result -Raw
     Write-Host "Self-test: $said"
     if (-not $said.StartsWith('ok')) { exit 1 }
+}
+
+if ($Msix) {
+    # The Store signs what's uploaded, so the package isn't signed here. Its version is the release's, with a
+    # fourth part of 0 as the Store requires.
+    $manifest = Join-Path $PSScriptRoot 'LeanSheets\Package.appxmanifest'
+    $original = Get-Content $manifest -Raw
+    try {
+        ($original -replace 'Version="\d+\.\d+\.\d+\.\d+"', "Version=`"$Version.0`"") | Set-Content $manifest -NoNewline
+        $packages = Join-Path $root "build\windows\msix"
+        Invoke-Capped dotnet @('publish', $project, '-c', $Configuration, "-p:Platform=$Platform", '-r', $rid,
+            '-p:WindowsPackageType=MSIX', '-p:GenerateAppxPackageOnBuild=true', '-p:AppxPackageSigningEnabled=false',
+            '-p:UapAppxPackageBuildMode=StoreUpload', "-p:AppxPackageDir=$packages\", "-p:Version=$Version")
+        Write-Host "MSIX in $packages"
+    }
+    finally {
+        Set-Content $manifest $original -NoNewline
+    }
 }
