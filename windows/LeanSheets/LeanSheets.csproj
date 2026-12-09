@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Lean Sheets for Windows: WinUI 3 over the Swift engine (LeanSheetsCore.dll, Sources/SheetBridge).
+       windows/build.ps1 builds the engine, copies it and the Swift runtime next to the app, and builds this. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>LeanSheets</RootNamespace>
+    <AssemblyName>LeanSheets</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <UseWinUI>true</UseWinUI>
+    <!-- Unpackaged for development and the zip; Package.appxmanifest makes the MSIX for the Store. -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- The UI is built in C#, with no XAML pages, so its code can be type-checked on a Mac too
+         (scripts/check-windows.sh); the Main below replaces the one XAML would generate. -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <Product>Lean Sheets</Product>
+    <Company>Ayllon Labs</Company>
+    <Version>0.0.0</Version>
+  </PropertyGroup>
+  <!-- Off Windows only the compiler runs: the resource index (makepri.exe) and the app's layout need Windows. -->
+  <PropertyGroup Condition="'$(OS)' != 'Windows_NT'">
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AppxGeneratePriEnabled>false</AppxGeneratePriEnabled>
+    <WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" />
+    <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../LeanSheets.Engine/LeanSheets.Engine.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="Assets/LeanSheets.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- The engine and the Swift runtime, gathered by build.ps1 into windows/native/<platform>. -->
+  <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory)../native/$(Platform)')">
+    <Content Include="$(MSBuildThisFileDirectory)../native/$(Platform)/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

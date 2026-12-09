@@ -1,8 +1,8 @@
 # Builds and tests the engine, the agent tools, the bridge and lean-sheets-mcp on Windows, on x64 and on ARM64,
-# and builds LeanSheetsCore.dll, the engine the Windows app loads. Run by hand (Actions > Windows). Each job is
-# about 15-20 minutes, installing Swift alone several. Windows minutes bill at 2x on a private repo; this one is
-# public, where standard runners cost nothing, but the minutes still count against the concurrency limits.
-# Nothing here runs on a push or a pull request; the Linux "Tests" job covers those.
+# then builds the Windows app (WinUI 3 over LeanSheetsCore.dll) and starts it once to check it loads the engine and
+# draws. Run by hand (Actions > Windows). Each job is about 25-35 minutes (installing Swift alone is several), so a
+# run is roughly 60 runner-minutes. Windows minutes bill at 2x on a private repo; this repo is public, where
+# standard runners cost nothing. Nothing here runs on a push or a pull request; the Linux "Tests" job covers those.
 #
 # The log lists which DLLs a build needs next to it and how big they are, and the functions the DLL exports.
 name: Windows
@@ -28,7 +28,7 @@ jobs:
           - runner: windows-11-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
         timeout-minutes: 3
@@ -39,6 +39,9 @@ jobs:
           swift-version: swift-6.1-release
           swift-build: 6.1-RELEASE
           build_arch: ${{ matrix.arch }}
+          # Swift 6.1's module maps for the Windows SDK don't build its ARM64 headers (10.0.26100) as a module;
+          # the action brings them up to date for the installed compiler.
+          update-sdk-modules: true
       - name: Build
         timeout-minutes: 12
         run: swift build
@@ -72,7 +75,7 @@ jobs:
             $exports = & $dumpbin.FullName /exports "$bin\LeanSheetsCore.dll"
             $exports | Select-String ' ls_'
             foreach ($name in 'ls_open', 'ls_call', 'ls_save', 'ls_free', 'ls_assistant') {
-              if (-not ($exports | Select-String " $name$")) { throw "LeanSheetsCore.dll doesn't export $name" }
+              if (-not ($exports | Where-Object { $_ -match "\s$name\s*$" })) { throw "LeanSheetsCore.dll doesn't export $name" }
             }
           }
           $runtime = Split-Path (Get-Command swiftCore.dll -ErrorAction SilentlyContinue).Source
@@ -80,18 +83,27 @@ jobs:
             Get-ChildItem $runtime -Filter *.dll | Sort-Object Length -Descending |
               Format-Table Name, @{ n = 'KB'; e = { [int]($_.Length / 1KB) } } -AutoSize
           }
-      - name: Gather the build
-        timeout-minutes: 2
+      - uses: actions/setup-dotnet@v5
+        timeout-minutes: 5
+        with:
+          dotnet-version: '10.0.x'
+      # The C# side of the engine against the real DLL: strings both ways, documents, the clipboard, the assistant.
+      - name: Engine tests (C#)
+        timeout-minutes: 10
         shell: pwsh
         run: |
-          $bin = swift build -c release --show-bin-path
-          New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item "$bin\lean-sheets-mcp.exe", "$bin\LeanSheetsCore.dll" out
-          if (Test-Path "$bin\LeanSheetsCore.lib") { Copy-Item "$bin\LeanSheetsCore.lib" out }
-      - name: Keep the build
+          $env:LEANSHEETS_CORE_DIR = (swift build --show-bin-path).Trim()
+          swift build --product LeanSheetsCore
+          dotnet test windows/LeanSheets.Engine.Tests
+      # The app, published self-contained, then started once to check it loads the engine and draws a sheet.
+      - name: Build the app and start it
+        timeout-minutes: 20
+        shell: pwsh
+        run: ./windows/build.ps1 -Platform ${{ matrix.arch == 'arm64' && 'ARM64' || 'x64' }} -SelfTest
+      - name: Keep the app
         uses: actions/upload-artifact@v4
         timeout-minutes: 5
         with:
           name: lean-sheets-windows-${{ matrix.arch }}
           retention-days: 7
-          path: out
+          path: build/windows
