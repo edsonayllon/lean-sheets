@@ -92,10 +92,11 @@ public sealed class SheetDocument : IDisposable
     // MARK: Calls
 
     /// <summary>One request on the document (see Bridge.run in Sources/SheetBridge). Throws on an error.</summary>
-    public JsonObject Call(string method, object? args = null)
+    public JsonObject Call(string method, JsonObject? args = null)
     {
         if (_handle == 0) throw new ObjectDisposedException(nameof(SheetDocument));
-        var request = args is null ? new JsonObject() : JsonSerializer.SerializeToNode(args) as JsonObject ?? new JsonObject();
+        // Built as JSON nodes, not serialised from objects, so nothing here needs reflection (the app is trimmed).
+        var request = args ?? new JsonObject();
         request["method"] = method;
         var json = Parse(Native.Take(Native.ls_call(_handle, request.ToJsonString())));
         Fail(json);
@@ -148,11 +149,11 @@ public sealed class SheetDocument : IDisposable
 
     // MARK: Reading
 
-    public void SetSheet(int sheet) => Call("setSheet", new { sheet });
+    public void SetSheet(int sheet) => Call("setSheet", new JsonObject { ["sheet"] = sheet });
 
     public CellBlock Cells(int sheet, CellRange range)
     {
-        var json = Call("cells", new { sheet, range = range.ToString() });
+        var json = Call("cells", new JsonObject { ["sheet"] = sheet, ["range"] = range.ToString() });
         var cells = new List<ShownCell>();
         foreach (var node in json["cells"] as JsonArray ?? [])
         {
@@ -166,7 +167,7 @@ public sealed class SheetDocument : IDisposable
 
     public CellInput Input(int sheet, CellAddress cell)
     {
-        var json = Call("input", new { sheet, cell = cell.ToString() });
+        var json = Call("input", new JsonObject { ["sheet"] = sheet, ["cell"] = cell.ToString() });
         var array = json["array"]?.GetValueKind() == JsonValueKind.String ? CellRange.Parse(json["array"]!.GetValue<string>()) : null;
         return new CellInput(json["input"]?.GetValue<string>() ?? "", array, json["editable"]?.GetValue<bool>() ?? true);
     }
@@ -174,11 +175,11 @@ public sealed class SheetDocument : IDisposable
     /// <summary>The words for an edit refused by the array formula filling <paramref name="range"/>.</summary>
     public Refusal Refusal(CellRange range)
     {
-        var json = Call("refusal", new { range = range.ToString() });
+        var json = Call("refusal", new JsonObject { ["range"] = range.ToString() });
         return new Refusal(range, json["title"]?.GetValue<string>() ?? "", json["message"]?.GetValue<string>() ?? "");
     }
 
-    public CellFont Font(int sheet, CellAddress cell) => ParseFont(Call("font", new { sheet, cell = cell.ToString() })["font"]);
+    public CellFont Font(int sheet, CellAddress cell) => ParseFont(Call("font", new JsonObject { ["sheet"] = sheet, ["cell"] = cell.ToString() })["font"]);
 
     private static CellFont ParseFont(JsonNode? f) => new(
         f?["bold"]?.GetValue<bool>() ?? false, f?["italic"]?.GetValue<bool>() ?? false,
@@ -188,7 +189,7 @@ public sealed class SheetDocument : IDisposable
     public IReadOnlyDictionary<int, double> ColumnWidths(int sheet)
     {
         var widths = new Dictionary<int, double>();
-        if (Call("columnWidths", new { sheet })["widths"] is JsonObject o)
+        if (Call("columnWidths", new JsonObject { ["sheet"] = sheet })["widths"] is JsonObject o)
         {
             foreach (var (key, value) in o)
             {
@@ -200,19 +201,19 @@ public sealed class SheetDocument : IDisposable
 
     public CellAddress? Find(int sheet, string query, CellAddress? after, bool backwards = false)
     {
-        var json = after is { } a ? Call("find", new { sheet, query, after = a.ToString(), backwards }) : Call("find", new { sheet, query, backwards });
+        var json = after is { } a ? Call("find", new JsonObject { ["sheet"] = sheet, ["query"] = query, ["after"] = a.ToString(), ["backwards"] = backwards }) : Call("find", new JsonObject { ["sheet"] = sheet, ["query"] = query, ["backwards"] = backwards });
         return json["cell"]?.GetValueKind() == JsonValueKind.String ? CellAddress.Parse(json["cell"]!.GetValue<string>()) : null;
     }
 
     public IReadOnlyList<CellAddress> Matches(int sheet, string query) =>
-        (Call("matches", new { sheet, query })["cells"] as JsonArray ?? [])
+        (Call("matches", new JsonObject { ["sheet"] = sheet, ["query"] = query })["cells"] as JsonArray ?? [])
             .Select(n => CellAddress.Parse(n?.GetValue<string>() ?? "")).OfType<CellAddress>().ToList();
 
     /// <summary>The bottom bar's figures; an empty label means a line of status text.</summary>
     public IReadOnlyList<(string Label, string Value)> Status(int sheet, CellRange selection, bool selectingCells)
     {
         var figures = new List<(string, string)>();
-        foreach (var f in Call("status", new { sheet, selection = selection.ToString(), cells = selectingCells })["figures"] as JsonArray ?? [])
+        foreach (var f in Call("status", new JsonObject { ["sheet"] = sheet, ["selection"] = selection.ToString(), ["cells"] = selectingCells })["figures"] as JsonArray ?? [])
         {
             if (f is JsonArray { Count: 2 } pair) figures.Add((pair[0]!.GetValue<string>(), pair[1]!.GetValue<string>()));
         }
@@ -231,12 +232,12 @@ public sealed class SheetDocument : IDisposable
     public EditResult SetInput(int sheet, CellAddress cell, string text, string action = "Typing") =>
         SetInputs(sheet, new Dictionary<CellAddress, string> { [cell] = text }, action);
 
-    public EditResult Clear(int sheet, CellRange range) => Edit(Call("clear", new { sheet, range = range.ToString() }));
+    public EditResult Clear(int sheet, CellRange range) => Edit(Call("clear", new JsonObject { ["sheet"] = sheet, ["range"] = range.ToString() }));
 
     /// <summary>Copy (or Cut) for the clipboard: text for other programs and Lean Sheets' own payload.</summary>
     public (string Text, string Payload, EditResult Result) Copy(int sheet, CellRange range, bool cut)
     {
-        var json = Call(cut ? "cut" : "copy", new { sheet, range = range.ToString() });
+        var json = Call(cut ? "cut" : "copy", new JsonObject { ["sheet"] = sheet, ["range"] = range.ToString() });
         return (json["text"]?.GetValue<string>() ?? "", json["payload"]?.GetValue<string>() ?? "", Edit(json));
     }
 
@@ -253,24 +254,24 @@ public sealed class SheetDocument : IDisposable
         return Edit(Call("paste", request));
     }
 
-    public EditResult Fill(int sheet, CellRange range, bool down) => Edit(Call("fill", new { sheet, range = range.ToString(), down }));
+    public EditResult Fill(int sheet, CellRange range, bool down) => Edit(Call("fill", new JsonObject { ["sheet"] = sheet, ["range"] = range.ToString(), ["down"] = down }));
 
-    public EditResult InsertRows(int sheet, int at, int count) => Edit(Call("insertRows", new { sheet, at, count }));
-    public EditResult DeleteRows(int sheet, int at, int count) => Edit(Call("deleteRows", new { sheet, at, count }));
-    public EditResult InsertColumns(int sheet, int at, int count) => Edit(Call("insertColumns", new { sheet, at, count }));
-    public EditResult DeleteColumns(int sheet, int at, int count) => Edit(Call("deleteColumns", new { sheet, at, count }));
+    public EditResult InsertRows(int sheet, int at, int count) => Edit(Call("insertRows", new JsonObject { ["sheet"] = sheet, ["at"] = at, ["count"] = count }));
+    public EditResult DeleteRows(int sheet, int at, int count) => Edit(Call("deleteRows", new JsonObject { ["sheet"] = sheet, ["at"] = at, ["count"] = count }));
+    public EditResult InsertColumns(int sheet, int at, int count) => Edit(Call("insertColumns", new JsonObject { ["sheet"] = sheet, ["at"] = at, ["count"] = count }));
+    public EditResult DeleteColumns(int sheet, int at, int count) => Edit(Call("deleteColumns", new JsonObject { ["sheet"] = sheet, ["at"] = at, ["count"] = count }));
 
     /// <summary>Sorts whole rows by <paramref name="column"/>. Null rows: nothing to sort.</summary>
     public (EditResult Result, (int From, int To)? Rows) Sort(int sheet, CellRange selection, bool selectingCells, int column, bool ascending)
     {
-        var json = Call("sort", new { sheet, selection = selection.ToString(), cells = selectingCells, column, ascending });
+        var json = Call("sort", new JsonObject { ["sheet"] = sheet, ["selection"] = selection.ToString(), ["cells"] = selectingCells, ["column"] = column, ["ascending"] = ascending });
         (int, int)? rows = json["rows"] is JsonArray { Count: 2 } r ? ((int)r[0]!.GetValue<double>(), (int)r[1]!.GetValue<double>()) : null;
         return (Edit(json), rows);
     }
 
     public (int Count, string Status) ReplaceAll(int sheet, string query, string replacement)
     {
-        var json = Call("replaceAll", new { sheet, query, replacement });
+        var json = Call("replaceAll", new JsonObject { ["sheet"] = sheet, ["query"] = query, ["replacement"] = replacement });
         return ((int)(json["count"]?.GetValue<double>() ?? 0), json["status"]?.GetValue<string>() ?? "");
     }
 

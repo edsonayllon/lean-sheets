@@ -18,6 +18,12 @@
          the app can't find WinUI's theme resources and stops at launch. -->
     <EnableMsixTooling>true</EnableMsixTooling>
     <SelfContained>true</SelfContained>
+    <!-- Trimmed, which leaves out the parts of .NET and the Windows SDK projection the app never calls. "partial"
+         trims only assemblies marked safe to trim (the framework's, and LeanSheets.Engine); the app's own code is
+         kept whole. The analyzer, on in every build, says where trimming would break something. -->
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ImplicitUsings>enable</ImplicitUsings>

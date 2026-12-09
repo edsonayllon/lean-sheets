@@ -9,5 +9,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>LeanSheets.Engine</RootNamespace>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- The app is published trimmed: this marks the library safe to trim and turns on the analyzer that says
+         where it isn't. -->
+    <IsTrimmable>true</IsTrimmable>
   </PropertyGroup>
 </Project>

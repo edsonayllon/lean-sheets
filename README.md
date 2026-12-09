@@ -72,7 +72,8 @@ while it's running opens it in the same app. Help › Open CSV and Excel Files w
 account only, in Open with and in Settings › Default apps, and opens that page, where Windows asks you to choose
 it (the Store's copy is listed there from the start).
 
-It's far bigger than the Mac's 3 MB, about 240 MB unzipped: it carries its own .NET, Windows App SDK and Swift
+It's far bigger than the Mac's 3 MB (about 240 MB unzipped before .NET trimming was turned on; not yet measured
+since): it carries its own .NET, Windows App SDK and Swift
 runtimes (the Swift one with its Unicode tables), where the Mac app uses what macOS has built in. The copy from the Microsoft Store has the assistant; the zip, like a copy built yourself, uses the MCP server
 for AI instead.
 

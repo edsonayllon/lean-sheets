@@ -31,7 +31,7 @@ public sealed class Recovery
             var kind = doc.Info.Kind;
             Files.WriteAtomically(DraftPath(kind), doc.Save(kind));
             var note = new Note(DraftPath(kind), original, doc.Info.Name, kind, DateTime.Now, Environment.ProcessId);
-            File.WriteAllText(NotePath, JsonSerializer.Serialize(note));
+            File.WriteAllText(NotePath, JsonSerializer.Serialize(note, AppJson.Default.Note));
         }
         catch (Exception error)
         {
@@ -54,7 +54,7 @@ public sealed class Recovery
         {
             try
             {
-                if (JsonSerializer.Deserialize<Note>(File.ReadAllText(file)) is not { } note || !File.Exists(note.Draft)) { TryDelete(file); continue; }
+                if (JsonSerializer.Deserialize(File.ReadAllText(file), AppJson.Default.Note) is not { } note || !File.Exists(note.Draft)) { TryDelete(file); continue; }
                 // Kept by a Lean Sheets that's still running (one started apart from the others, as the self-test is):
                 // its document is open, not lost.
                 if (note.Process != Environment.ProcessId && IsRunningLeanSheets(note.Process)) continue;

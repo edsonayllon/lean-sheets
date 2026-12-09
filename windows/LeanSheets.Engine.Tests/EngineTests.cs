@@ -61,7 +61,7 @@ public sealed class EngineTests : IDisposable
         Assert.Equal("Lean Sheets couldn't open this workbook.", error.Message);
         Assert.NotNull(error.Detail);
         var doc = Open("1\n");
-        Assert.Throws<EngineException>(() => doc.Call("cells", new { sheet = 9, range = "A1" }));
+        Assert.Throws<EngineException>(() => doc.Call("cells", new JsonObject { ["sheet"] = 9, ["range"] = "A1" }));
         Assert.Throws<EngineException>(() => doc.Call("nope"));
         Assert.Throws<EngineException>(() => doc.Save(FileKind.Ods));
     }

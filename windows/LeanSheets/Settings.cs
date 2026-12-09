@@ -32,7 +32,7 @@ public sealed class Settings
     {
         try
         {
-            return File.Exists(FilePath) ? JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new() : new();
+            return File.Exists(FilePath) ? JsonSerializer.Deserialize(File.ReadAllText(FilePath), AppJson.Default.Settings) ?? new() : new();
         }
         catch (Exception)
         {
@@ -47,7 +47,7 @@ public sealed class Settings
         {
             Directory.CreateDirectory(Folder);
             var temp = FilePath + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(temp, JsonSerializer.Serialize(this, AppJson.Default.Settings));
             File.Move(temp, FilePath, overwrite: true);
         }
         catch (Exception)

@@ -215,7 +215,7 @@ public sealed class AssistantConversation : IDisposable
                         var call = new ToolCall(node?["id"]?.GetValue<string>() ?? "", node?["name"]?.GetValue<string>() ?? "",
                             node?["input"]?.DeepClone(), node?["chip"]?.GetValue<string>() ?? "");
                         var (text, isError) = runTool(call);
-                        results.Add(new JsonObject { ["text"] = text, ["isError"] = isError });
+                        results.Add((JsonNode)new JsonObject { ["text"] = text, ["isError"] = isError });
                     }
                     next = Step(new JsonObject { ["method"] = "toolResults", ["results"] = results });
                     break;
