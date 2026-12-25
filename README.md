@@ -260,8 +260,8 @@ dotnet test windows\LeanSheets.Engine.Tests   # the C# side, with LEANSHEETS_COR
 identity Partner Center gives the app into `windows\LeanSheets\Package.appxmanifest` first. The app's UI is
 written in C# with no XAML pages, so on a Mac `dotnet build windows/LeanSheets -p:Platform=x64 -r win-x64` type-checks it (the
 steps that need Windows' own tools are skipped there), and the C# engine tests run against
-`.build/debug/libLeanSheetsCore.dylib`. The **Windows** workflow, run by hand, builds and tests all of it on x64
-and ARM64 and starts the app once; **Build Windows app** attaches a release's zips.
+`.build/debug/libLeanSheetsCore.dylib`. On a release, **Build Windows app** builds it on x64 and
+ARM64, starts it once and attaches the zips; the tests above don't run on GitHub.
 
 `./scripts/build-app.sh` builds the app you download. `./scripts/build-app.sh --app-store` builds the Mac App
 Store's copy into `build/app-store/`: sandboxed (`Resources/AppStore.entitlements`) and without the MCP server.
@@ -286,10 +286,10 @@ document in a window that's never shown and give it a pasteboard of its own, so 
 you've copied is left alone. Set `LEAN_SHEETS_EXPORT_DIR=/some/folder` to also write sample workbooks there for
 checking in Excel or another reader.
 
-Commits follow [Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, ...). Pull requests run
-the engine's tests on Linux; the app's tests need a Mac, so run them before a release. Merging into the `release` branch tags a version and writes release notes with
+Commits follow [Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, ...). The tests
+never run in GitHub Actions: run `swift test` on a Mac before a release. Merging into the `release` branch tags a version and writes release notes with
 [semantic-release](https://semantic-release.gitbook.io). The Release workflow then builds the Mac
-and Windows apps for the new version and attaches them. No workflow runs on main.
+and Windows apps for the new version and attaches them. No workflow runs on main or on pull requests.
 
 ## License
 
